@@ -4,6 +4,7 @@
 // 防高频更新引发重渲染风暴）+ engine.units.length（同 devStats 的 units 口径）。
 import { useEffect, useState } from 'react';
 import { getEngine, useGameStore } from '@/store/gameStore';
+import { WB, WBB } from '@/lib/wasm/wbspatial';
 
 /** 采样快照（轮询产物，非响应式） */
 interface PerfSnap {
@@ -12,9 +13,10 @@ interface PerfSnap {
   simUps: number;
   drawMs: number;
   units: number;
+  core: 'wasm+batch' | 'wasm' | 'js' | 'off';
 }
 
-const EMPTY: PerfSnap = { fps: 0, simMs: 0, simUps: 0, drawMs: 0, units: 0 };
+const EMPTY: PerfSnap = { fps: 0, simMs: 0, simUps: 0, drawMs: 0, units: 0, core: 'off' };
 
 /** FPS 档位配色：>50 绿 / 30-50 黄 / <30 红 */
 function fpsClass(fps: number): string {
@@ -22,6 +24,21 @@ function fpsClass(fps: number): string {
   if (fps >= 30) return 'text-yellow-400';
   return 'text-red-400';
 }
+
+/** 【v77】内核状态诊断：wasm 资产 404 / 禁用 / 溢出降级曾是「静默慢 2-5×」的隐形元凶 —— 现在直接可见 */
+function coreOf(): PerfSnap['core'] {
+  if (!WB.enabled) return 'off';
+  if (!WB.ready && !WB.failed && WB.bootPending()) return 'off'; // 引导中
+  if (!WB.ready || WB.failed) return 'js'; // 加载失败/禁用 → JS 慢路径全程接管
+  return WBB.batchReady && WBB.active() ? 'wasm+batch' : 'wasm';
+}
+
+const CORE_STYLE: Record<PerfSnap['core'], string> = {
+  'wasm+batch': 'text-emerald-400',
+  wasm: 'text-yellow-400',
+  js: 'text-red-400',
+  off: 'text-zinc-500',
+};
 
 export function PerfHud() {
   const perfHud = useGameStore((s) => s.perfHud);
@@ -33,7 +50,7 @@ export function PerfHud() {
     const poll = () => {
       const eng = getEngine();
       const p = eng.perf;
-      setSnap({ fps: p.fps, simMs: p.simMs, simUps: p.simUps, drawMs: p.drawMs, units: eng.units.length });
+      setSnap({ fps: p.fps, simMs: p.simMs, simUps: p.simUps, drawMs: p.drawMs, units: eng.units.length, core: coreOf() });
     };
     poll(); // 打开立即出数，不等首个 500ms
     const timer = window.setInterval(poll, 500);
@@ -62,6 +79,9 @@ export function PerfHud() {
       </p>
       <p>
         UNITS <span className="font-bold text-zinc-100">{snap.units}</span>
+      </p>
+      <p>
+        CORE <span className={`font-bold ${CORE_STYLE[snap.core]}`}>{snap.core === 'wasm+batch' ? 'WASM+批' : snap.core === 'wasm' ? 'WASM' : snap.core === 'js' ? 'JS回退' : '—'}</span>
       </p>
     </div>
   );

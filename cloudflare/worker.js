@@ -1,6 +1,7 @@
-// ============ PWB 神谕中继后端 · Cloudflare Workers 版（v3.0「全功能形态」） ============
+// ============ PWB 神谕中继后端 · Cloudflare Pages 版（v3.1「Pages 全功能形态”） ============
 // 职责：① 为 GitHub Pages 静态前端提供云端 AI 网关 + 云存档 + 结构化决策 + 编年史生成；
-//      ② v3.0 起直接托管游戏本体（Workers Static Assets）——workers.dev 地址打开即是
+//      ② v3.1（用户指定 Worker → Pages 迁移）直接托管游戏本体 —— 部署为 Cloudflare
+//        Pages 项目的 site/_worker.js（Advanced mode），pixel-world-box.pages.dev 打开即
 //        完整可玩游戏：同源 /api/* 全端点族零配置可用（builtin→Workers AI / 云存档 KV /
 //        中枢国策 decide / 编年史 chronicle），大陆线路打不开时另有 GitHub Pages 入口。
 //   GET  /healthz             健康检查（部署链探活）
@@ -31,7 +32,7 @@
 //   自动部署；KV namespace 由 workflow 的 ensure 步骤自动创建并注入 id。
 //   默认厂商三元组经仓库密钥 ORACLE_OPENAI_API_KEY / _BASE_URL / _MODEL 注入。
 
-const VERSION = '3.0.0'; // 3.0 = 全功能形态：Worker 直接托管游戏本体（Static Assets）+ API 全家桶
+const VERSION = '3.1.0'; // 3.1 = Pages 全功能形态：Cloudflare Pages Advanced mode（site/_worker.js）托管游戏本体 + API 全家桶
 const TIMEOUT_MS = 120_000;
 const MAX_MESSAGES = 64;
 const MAX_CONTENT_CHARS = 24_000;
@@ -587,7 +588,7 @@ export default {
     if (path === '/healthz' && request.method === 'GET') {
       return jsonBody(200, {
         ok: true,
-        service: 'pwb-oracle-worker',
+        service: 'pwb-oracle-pages',
         version: VERSION,
         default_provider: hasDefaultProvider(env),
         ai: hasWorkersAI(env),
@@ -607,10 +608,10 @@ export default {
       });
     }
 
-    // —— 能力协商（前端探测后端可服务面，v2.0） ——
+    // —— 能力协商（前端探测后端可服务面，v2.0；v3.1 service 名换 pages，前端 dual 探测兼容旧部 Worker） ——
     if (path === '/api/capabilities' && request.method === 'GET') {
       return jsonBody(200, {
-        service: 'pwb-oracle-worker',
+        service: 'pwb-oracle-pages',
         version: VERSION,
         ai: hasWorkersAI(env),
         ai_model: hasWorkersAI(env) ? AI_MODEL_DEFAULT : null,
@@ -634,7 +635,7 @@ export default {
     //    兜底分发形态（run_worker_first 覆盖 / 时）也优先 ASSETS 游戏本体，自述让位） ——
     if (path === '/' && request.method === 'GET' && !env.ASSETS) {
       return jsonBody(200, {
-        service: 'pwb-oracle-worker',
+        service: 'pwb-oracle-pages',
         version: VERSION,
         endpoints: ['GET /healthz', 'GET /api/capabilities', 'POST /api/oracle/agent', 'POST /api/civ-brain', 'POST /api/agent/decide', 'POST /api/chronicle', 'POST /api/save/backup', 'GET /api/save/list', 'GET /api/save/get', 'POST /api/save/delete'],
         note:
@@ -886,11 +887,11 @@ export default {
       }
     }
 
-    // —— 游戏本体静态托管（v3.0 全功能形态：Workers Static Assets）——
-    // CI 部署时把静态导出产物随 Worker 一起带上（wrangler.jsonc assets 配置 + run_worker_first
-    // 把 /api/* 与 /healthz 路由给 Worker，其余路径本就直接走静态资产、不经此处）——
-    // 本段是防御性兜底：万一配置形态变化（如 run_worker_first 改 true）仍有正确分发。
-    // 裸部署形态（仪表盘 Quick edit 粘贴 worker.js、无 assets 绑定）→ env.ASSETS 缺席，
+    // —— 游戏本体静态托管（v3.1 Pages 全功能形态）——
+    // Pages Advanced mode：本文件作为 site/_worker.js 部署后接管全部请求——
+    // /api/* 与 /healthz 走上方 API 逻辑，其余路径 env.ASSETS.fetch 分发静态资产
+    // （Pages 注入的 ASSETS binding 与 Workers Static Assets 同 API，worker.js 零改动兼容）。
+    // 裸部署形态（Direct Upload 忘带 _worker.js / 仪表盘粘贴无 ASSETS 绑定）→ env.ASSETS 缺席，
     // 保持 JSON 404 服务自述行为，零破坏。
     if (env.ASSETS && !path.startsWith('/api/')) {
       try {

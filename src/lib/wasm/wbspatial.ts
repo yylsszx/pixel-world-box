@@ -91,6 +91,8 @@ class WbSpatial {
   enabled = typeof localStorage === 'undefined' ? true : localStorage.getItem('wb_wasm') !== '0';
   /** 运行统计（QA / 性能 HUD 用） */
   stats = { packMs: 0, packs: 0, scanCalls: 0, scanMs: 0, fallbacks: 0 };
+  /** 【v77】引导进行中（PerfHud 内核状态诊断：与 ready/failed 区分「加载中」与「失败回退」） */
+  bootPending(): boolean { return this.bootPromise != null && !this.ready && !this.failed; }
 
   private ex: WbExports | null = null;
   private bootPromise: Promise<boolean> | null = null;
@@ -589,7 +591,9 @@ class WbBatch {
   private bw = -1; private bh = -1; private nu = 0;
   private tablesVersion = -1;
   private weightsVersion = -1;
-  private traitsKeyCache = '';
+  /** 【性能 v77】特质表重灌信号：TRAITS 键集变化（涌现特质注册/读档/世界重置）时由引擎置 true，
+   *  pack2 消费后自复位 —— 替代旧版每 tick Object.keys(TRAITS)+join('|') 签名比较。 */
+  traitsDirty = true;
   private firstPoolVersion = -1;
 
   // 注册表
@@ -604,6 +608,12 @@ class WbBatch {
   private at!: (id: number) => number;
   private row!: WbUnitRowViews;
   private gTerr!: Uint8Array; private gFire!: Uint8Array; private gRad!: Uint8Array; private gRoad!: Uint8Array; private gBldk!: Uint8Array; private gOwn!: Int16Array;
+  /** 【性能 v77】上次全量同步 terrain/road/building/owner 时的引擎 gridsVersion（不变则跳 4 张全图 memcpy） */
+  private lastGridsVersion = -1;
+  /** 【性能 v77】上次全量网格同步的 tick（兑底自检计时基准） */
+  private lastGridsFullTick = -999999;
+  /** 【性能 v77】网格兑底自检周期：即使版本戳机制疑似漏戳，也最多 32 tick 强制全量同步一次（自愈窗口上界） */
+  private static GRIDS_REASSURE_TICKS = 32;
   private vAct!: Uint8Array; private actDv!: DataView; private actBase = 0;
   private vBailP!: Float64Array; private vDlist!: Uint32Array; private vRng!: Uint32Array;
   private vUx!: Float64Array; private vUy!: Float64Array; private vUciv!: Int32Array; private vUrace!: Uint32Array;
@@ -640,7 +650,8 @@ class WbBatch {
     this.ex!.wb_reset();
     this.tablesVersion = -1; // 表格重灌
     this.weightsVersion = -1;
-    this.traitsKeyCache = '';
+    this.traitsDirty = true;
+    this.lastGridsVersion = -1; // 【性能 v77】世界重置强制下 tick 全量网格同步
     this.batchReady = false;
     this.metaDirty = true; // Stage 3：新世界全部行重灌
   }
@@ -878,15 +889,20 @@ class WbBatch {
     // 瞬时单位峰（>4096）冷却后自愈；持续性溢出每次重试代价 ≈ 一次 packTables（~0.1ms/4800tick，可忽略）。
     if (n > this.nu) { this.failed = true; this.scheduleRetry(engine.tickCount); return; }
 
-    // —— 网格（bulk copy）——
+    // —— 网格（bulk copy）——【性能 v77】fire/radiate 每 tick 照拷（高频变更）；terrain/road/building/owner
+    //    由 gridsVersion 版本戳判断（常态无变更免拷 ~200KB/tick）；full 或兑底周期（32 tick）强制全量。 ——
     const g0 = performance.now();
     if (sections & WP_GRIDS) {
-      this.gTerr.set(engine.terrain);
       this.gFire.set(engine.fire);
       this.gRad.set(engine.radiate);
-      this.gRoad.set(engine.road);
-      this.gBldk.set(engine.building);
-      this.gOwn.set(engine.owner);
+      if (full || engine.gridsVersion !== this.lastGridsVersion || engine.tickCount - this.lastGridsFullTick >= WbBatch.GRIDS_REASSURE_TICKS) {
+        this.gTerr.set(engine.terrain);
+        this.gRoad.set(engine.road);
+        this.gBldk.set(engine.building);
+        this.gOwn.set(engine.owner);
+        this.lastGridsVersion = engine.gridsVersion;
+        this.lastGridsFullTick = engine.tickCount;
+      }
     }
     const g1 = performance.now();
 
@@ -992,10 +1008,10 @@ class WbBatch {
       }
     }
 
-    // —— 特质表（TRAITS 键序变化时重灌）——
-    const tk = Object.keys(TRAITS);
-    const tkSig = tk.join('|');
-    if (tkSig !== this.traitsKeyCache) {
+    // —— 特质表（TRAITS 键集变化时重灌）——【性能 v77】显式 traitsDirty 信号替代每 tick Object.keys+join 签名比较
+    if (this.traitsDirty) {
+      this.traitsDirty = false;
+      const tk = Object.keys(TRAITS);
       if (tk.length > MAX_TRAITS2) { this.failed = true; this.scheduleRetry(engine.tickCount); return; } // 表溢出：登记冷却重试（新世界上限门拦截；旧档由 applySave 调和化解 —— 不再永久死锁）
       this.traitKeys = tk;
       this.traitIdMap.clear();
@@ -1020,7 +1036,6 @@ class WbBatch {
         if (k === 'berserk') trFl[i] |= 64;
       });
       new Int32Array(m, A(OFF_TRN), 1)[0] = tk.length;
-      this.traitsKeyCache = tkSig;
     }
 
     // —— 神经权重（版本变化时重灌：ACC@0 STANCE@256 FLIGHT@576 RL@768）——
@@ -1760,7 +1775,13 @@ class WbBatch {
         if (ur[GEAR_KEYS[g] as string] !== s) ur[GEAR_KEYS[g] as string] = s;
       }
       const gs = R.gene[i * 4];
-      if (!Number.isNaN(gs)) u.gene = { s: gs, d: R.gene[i * 4 + 1], h: R.gene[i * 4 + 2], r: R.gene[i * 4 + 3] };
+      if (!Number.isNaN(gs)) {
+        // 【性能 v77】原地复用既有 gene 对象（旧版每脏行分配一个新对象 ≈ n/2 个/tick，高速档 GC 卡顿源）
+        const g4 = i * 4;
+        const ge = u.gene;
+        if (ge) { ge.s = gs; ge.d = R.gene[g4 + 1]; ge.h = R.gene[g4 + 2]; ge.r = R.gene[g4 + 3]; }
+        else u.gene = { s: gs, d: R.gene[g4 + 1], h: R.gene[g4 + 2], r: R.gene[g4 + 3] };
+      }
       const fam = R.fam[i]; u.fam = fam >= 0 ? fam : undefined;
       const fgn = R.fgn[i]; u.fgn = fgn >= 0 ? fgn : undefined;
       const nl = R.name[i * 32 + 31];

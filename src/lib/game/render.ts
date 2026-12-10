@@ -6,6 +6,11 @@ import { visCacheFor } from './emergence';
 import { BUILDING_DEFS, BUILD_KINDS } from './types';
 import { GameEngine } from './engine';
 import { AW, AH, CELL } from './nature';
+import { H } from './constants';
+
+/** 【渲染 v77】y 稳定绘制桶（模块级复用，每帧 length=0 零分配）：
+ *  单位按插值 y 入桶、桶内保持 units 数组原序（稳定）——计数桶排序 O(n) 替代 array.sort。 */
+const unitDrawBuckets: Unit[][] = Array.from({ length: H + 2 }, () => []);
 
 const DEEP_BG = '#0d1b2e';
 
@@ -1494,9 +1499,22 @@ export function render(engine: GameEngine, ctx: CanvasRenderingContext2D, cw: nu
     }
   }
 
-  // units
+  // units —— 【渲染 v77】y 稳定绘制序：units 数组因死亡 swap-pop 高频换位，重叠对遮挡关系逐帧
+  // 随机翻转 —— 即症状③闪烁/④重叠观感的元凶。按 y 计数桶排序（O(n) 零比较）从北到南绘制，
+  // 遮挡关系只随 y 连续变化；桶内保持数组原序 → 同 y 单位相对顺序稳定不抖。 ——
+  const udb = unitDrawBuckets;
+  for (let yi = 0; yi <= H; yi++) udb[yi].length = 0;
   for (const u of engine.units) {
     if (u.x < x0 || u.x > x1 || u.y < y0 || u.y > y1) continue;
+    let sy = ((u.dpy ?? (u.ry ?? u.y) * 2) * 0.5) | 0;
+    if (sy < 0) sy = 0; else if (sy > H) sy = H;
+    udb[sy].push(u);
+  }
+  for (let sy = 0; sy <= H; sy++) {
+    const bk = udb[sy];
+    if (bk.length === 0) continue;
+    for (let bi = 0; bi < bk.length; bi++) {
+    const u = bk[bi];
     drawUnitSprite(engine, u, wc);
     // —— 原子级：受损单位头顶血条（受损时才显示；可关闭）——
     // 质感工程 v3：血条/恐慌标记门限 zoom≥4 → zoom≥6（746 单位规模下逐单位标记
@@ -1542,6 +1560,7 @@ export function render(engine: GameEngine, ctx: CanvasRenderingContext2D, cw: nu
         wc.strokeRect(px - 2, py - 3, 5, 6);
       }
     }
+    }
   }
 
   // 战争前线红闪：活跃战斗 tile 画红色脉冲描边（可在画面设置中关闭）
@@ -1579,10 +1598,14 @@ export function render(engine: GameEngine, ctx: CanvasRenderingContext2D, cw: nu
   // 质感工程 v3：绘制上限 160（繁衍潮/大战时特效可达数百 —— 全绘只会拖帧，
   // 取前 160 个即视觉饱满；effects 本身短寿命，不损失信息量）
   let eDrawn = 0;
-  for (const e of engine.effects) {
+  // 【渲染 v77】超限时改取「最新 160」而非「最旧 160」：繁衍潮/大战时新特效不再隐形，
+  // 旧特效淡出无感（effects 短寿命；旧版截尾使新特效成批闪现/消失 —— 症状③的成分之一）
+  const effs = engine.effects;
+  for (let ei = Math.max(0, effs.length - 160); ei < effs.length; ei++) {
+    const e = effs[ei];
     if (e.x < x0 - 20 || e.x > x1 + 20 || e.y < y0 - 20 || e.y > y1 + 20) continue;
     drawWorldEffect(engine, e, wc);
-    if (++eDrawn >= 160) break;
+    eDrawn++;
   }
 
   // —— P0-B：像素粒子池步进+绘制（爆炸火花/血溅/沙尘；上限随 fxDensity 分档）——
@@ -2057,6 +2080,7 @@ function drawUnitSprite(engine: GameEngine, u: Unit, wc: CanvasRenderingContext2
     return;
   }
   const def = RACES[u.race];
+  if (!def) return; // 【渲染 v77】未知种族兜底：跳画而非抛异常 —— 旧版此处 TypeError 会让整帧渲染中途夭折（其后续所有单位/军旗/鸟/特效/粒子全部不画，且异常点随 swap-pop 漂移 —— 症状③⑦的「成片闪现/只剩阴影」）
   // 深度打磨：贸易商队 — 满载行商画驮马货车（王国尖旗 + 货物堆）
   if ((u.caravan ?? 0) > 0) {
     const civ = u.civ >= 0 ? engine.civs[u.civ] : null;
@@ -2175,7 +2199,8 @@ const QUAD_FINE: Record<string, 'wolf' | 'snowwolf' | 'sheep' | 'bear' | 'deer'>
 /** P2：水生精灵水面门控（离水不画；crab 凭 beach 特质可上滩） */
 function onWaterTile(engine: GameEngine, u: Unit, beachOk: boolean): boolean {
   const t = engine.terrain[(u.y | 0) * 256 + (u.x | 0)];
-  if (t === T.WATER || t === T.DEEP) return true;
+  // 【渲染 v77】认 ICE：冰封期鱼/龟/鲨/蟹在冰下仍存活却整体隐形（开春集体浮现 —— 症状⑦「莫名消失」）
+  if (t === T.WATER || t === T.DEEP || t === T.ICE) return true;
   return beachOk && t === T.SAND;
 }
 
@@ -2220,9 +2245,22 @@ function tryDrawFine(engine: GameEngine, u: Unit, def: (typeof RACES)[number], w
   return false;
 }
 
+/** 【渲染 v77】LOD 档位滞回：zoom 在 2.5/5.6/8 阈值边缘微抖时不再逐帧跳档
+ *  （像素足印突变是症状⑥「大小变化」的成分）。升档阈值略高、降档略低，中间 0.3 死区粘滞。 */
+let lodTier = -1;
+const LOD_UP = [2.65, 5.75, 8.2, Infinity];
+const LOD_DOWN = [2.35, 5.45, 7.8];
+function lodTierOf(zoom: number): number {
+  if (lodTier < 0) { lodTier = zoom >= 8 ? 3 : zoom >= 5.6 ? 2 : zoom >= 2.5 ? 1 : 0; return lodTier; }
+  if (zoom >= LOD_UP[lodTier]) lodTier = Math.min(3, lodTier + 1);
+  else if (lodTier > 0 && zoom < LOD_DOWN[lodTier - 1]) lodTier--;
+  return lodTier;
+}
+
 /** 单位本体分发（LOD 四档：zoom<2.5 色点 / 2.5–5.6 中档迷你形态 / 5.6–8 全精灵 / ≥8 ×4 精绘） */
 function drawUnitBody(engine: GameEngine, u: Unit, def: (typeof RACES)[number], wc: CanvasRenderingContext2D) {
   const zoom = engine.cam.zoom;
+  const tier = lodTierOf(zoom);
   const fc = engine.frameCount;
   const px = u.dpx ?? (u.rx ?? u.x) * 2;
   const py = u.dpy ?? (u.ry ?? u.y) * 2;
@@ -2235,11 +2273,11 @@ function drawUnitBody(engine: GameEngine, u: Unit, def: (typeof RACES)[number], 
     return;
   }
 
-  // —— P0-A 精绘档（zoom≥8）：×4 精细像素精灵 ——
-  if (zoom >= 8 && tryDrawFine(engine, u, def, wc, px, py, king)) return;
+  // —— P0-A 精绘档（tier≥3）：×4 精细像素精灵 ——
+  if (tier >= 3 && tryDrawFine(engine, u, def, wc, px, py, king)) return;
 
-  // —— P0-A 色点档（zoom<2.5）：单 rect 国色/族色（超大视野性能保底） ——
-  if (zoom < 2.5) {
+  // —— P0-A 色点档（tier 0）：单 rect 国色/族色（超大视野性能保底） ——
+  if (tier === 0) {
     if (def.sprite === 'person') {
       const civ = u.civ >= 0 ? engine.civs[u.civ] : null;
       wc.fillStyle = civ && civ.alive ? civ.colorHex : u.hurt > 0 ? '#ff6b5e' : '#9a8460';
@@ -2256,7 +2294,7 @@ function drawUnitBody(engine: GameEngine, u: Unit, def: (typeof RACES)[number], 
       }
     }
     // 无表条目（涌现物种等）→ 落入下方全绘（数量稀少，成本可接受）
-  } else if (zoom < 5.6) {
+  } else if (tier <= 1) {
     // —— P0-A 中档 LOD（2.5–5.6）：可读迷你形态 ——
     if (def.sprite === 'person') {
       const f = u.flip ? -1 : 1;

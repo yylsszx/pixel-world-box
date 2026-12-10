@@ -1,4 +1,4 @@
-// worker-assets-test.mjs —— Worker v3.0 全功能形态分发逻辑单测（#84 QA）
+// worker-assets-test.mjs —— Pages v3.1 全功能形态分发逻辑单测（#84 QA；v3.1 由 Worker 迁至 Pages Advanced mode，分发行为不变）
 // 用法：node scripts/worker-assets-test.mjs
 // 验证点：
 //   1) 有 ASSETS 绑定时非 /api/* 路径 → 派发给 ASSETS（游戏本体静态托管）
@@ -44,7 +44,7 @@ const t = async (name, fn) => {
   }
 };
 
-console.log('== Worker v3.0 全功能形态分发单测 ==');
+console.log('== Pages v3.1 全功能形态分发单测（Advanced mode：_worker.js）==');
 
 await t('ASSETS 在：GET / 派发给 ASSETS 返回游戏 HTML', async () => {
   const res = await worker.fetch(new Request(`${BASE}/`), envWithAssets);
@@ -73,8 +73,8 @@ await t('ASSETS 无（裸部署）：GET / 保持 JSON 服务自述（零破坏�
   const res = await worker.fetch(new Request(`${BASE}/`), envBare);
   assert.equal(res.status, 200);
   const j = await res.json();
-  assert.equal(j.service, 'pwb-oracle-worker');
-  assert.equal(j.version, '3.0.0');
+  assert.equal(j.service, 'pwb-oracle-pages');
+  assert.equal(j.version, '3.1.0');
 });
 
 await t('GET /healthz → 200 ok:true（探活协议不变）', async () => {

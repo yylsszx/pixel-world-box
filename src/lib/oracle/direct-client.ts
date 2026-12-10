@@ -137,8 +137,9 @@ export function invalidateBackendProbe(): void {
 const OFFICIAL_CLOUD_RELAY = 'https://pwb-oracle-relay.yeyilin2010.workers.dev';
 let sameOriginCloudCache: { at: number; ok: boolean } | null = null;
 
-/** 同源云后端探测：/api/capabilities 返回 pwb-oracle-worker 即为 PWB Worker 全功能版
- *  （Workers 上同源零配置可用——云存档/编年史经 location.origin 直连） */
+/** 同源云后端探测：/api/capabilities 的 service 为 pwb-oracle-pages（v3.1 Pages 形态）
+ *  或 pwb-oracle-worker（旧部 Worker 遗留）即为 PWB 云后端全功能版
+ *  （Pages/Workers 上同源零配置可用——云存档/编年史经 location.origin 直连） */
 async function probeSameOriginCloud(now = Date.now()): Promise<boolean> {
   if (sameOriginCloudCache && now - sameOriginCloudCache.at < PROBE_TTL_MS) return sameOriginCloudCache.ok;
   let ok = false;
@@ -146,7 +147,8 @@ async function probeSameOriginCloud(now = Date.now()): Promise<boolean> {
     const res = await fetch('/api/capabilities', { cache: 'no-store' });
     if (res.ok) {
       const j: unknown = await res.json().catch(() => null);
-      ok = !!j && typeof j === 'object' && (j as Record<string, unknown>).service === 'pwb-oracle-worker';
+      const svc = !!j && typeof j === 'object' ? (j as Record<string, unknown>).service : null;
+      ok = svc === 'pwb-oracle-pages' || svc === 'pwb-oracle-worker';
     }
   } catch {
     ok = false;
