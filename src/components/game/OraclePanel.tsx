@@ -16,14 +16,21 @@ import { runOracleAgentTurn, type AgentTurnResult } from '@/lib/oracle/agent';
 import { runConnectivityTest, validateProviderConfig, runDshSessionTurn, type DshSnapshot } from '@/lib/oracle/direct-client';
 import { executeOracleTool } from '@/lib/oracle/bridge';
 import { loadDshOn, storeDshOn, loadOrCreateSessionId, rotateSessionId } from '@/lib/oracle/session';
+import { loadCloudBackendOverride, storeCloudBackendOverride } from '@/lib/oracle/provider-store';
 import { renderToolCatalog, AGENT_TOOLS } from '@/lib/oracle/tools';
 import { buildSystemPrompt } from '@/lib/oracle/prompt';
+import { buildNativeToolParams } from '@/lib/oracle/native-tools';
+import {
+  PERM_LEVELS, TIER_LABEL, loadPermSettings, savePermSettings,
+  DEFAULT_PERM_SETTINGS, type OraclePermSettings, type PermTier,
+} from '@/lib/oracle/permissions';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import {
   Sparkles, X, ScrollText, ChartLine, Eye, SendHorizontal, Eraser, BrainCircuit,
   Scale, Search, Zap, Square, Trash2, Cpu, FlaskConical, Crown, Swords, CloudLightning, Database,
+  Shield, ShieldAlert, Lock, LockOpen, CheckCircle2, Ban,
 } from 'lucide-react';
 
 // ---------------- 基础常量 ----------------
@@ -88,10 +95,15 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
   { key: 'deepseek', label: 'DeepSeek', config: { kind: 'openai', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' } },
   { key: 'kimi', label: 'Kimi', config: { kind: 'openai', label: 'Kimi', baseUrl: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-128k' } },
   { key: 'qwen', label: '通义千问', config: { kind: 'openai', label: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' } },
-  { key: 'glm', label: '智谱GLM', config: { kind: 'openai', label: '智谱GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4.6' } },
+  { key: 'glm', label: '智谱GLM官方', config: { kind: 'openai', label: '智谱GLM官方', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4.6' } },
+  { key: 'siliconflow', label: '硅基流动·GLM直连', config: { kind: 'openai', label: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1', model: 'zai-org/GLM-5.3-Flash' } },
   { key: 'openrouter', label: 'OpenRouter', config: { kind: 'openai', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini' } },
   { key: 'ollama', label: 'Ollama 本地', config: { kind: 'openai', label: 'Ollama 本地', baseUrl: 'http://localhost:11434/v1', model: 'llama3.1' } },
-  { key: 'anthropic', label: 'Anthropic', config: { kind: 'anthropic', label: 'Anthropic', baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-4-20250514' } },
+  { key: 'naive-flash', label: 'Naive Flash', config: { kind: 'openai', label: 'Naive Flash', baseUrl: 'https://api.naive.ai/v1', model: 'naive-n0.5-flash' } },
+  { key: 'naive-lite', label: 'Naive Lite', config: { kind: 'openai', label: 'Naive Lite', baseUrl: 'https://api.naive.ai/v1', model: 'naive-n0.5-lite' } },
+  { key: 'anthropic', label: 'Anthropic', config: { kind: 'anthropic', label: 'Anthropic', baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-5-5' } },
+  { key: 'gemini-flash', label: 'Gemini Flash', config: { kind: 'gemini', label: 'Gemini Flash', baseUrl: '', model: 'gemini-3.8-flash' } },
+  { key: 'gemini-argon', label: 'Gemini Argon', config: { kind: 'gemini', label: 'Gemini Argon', baseUrl: '', model: 'gemini-4-argon' } },
   { key: 'custom', label: '自定义', config: { kind: 'openai', label: '自定义（OpenAI 兼容）', baseUrl: '', model: '' } },
   { key: 'local-qwen05b', label: '本地 Qwen-0.5B', config: { kind: 'local', label: '本地 Qwen-0.5B', model: 'XENova/qwen2.5-0.5b-instruct', temperature: 0.7 } },
 ];
@@ -105,7 +117,7 @@ function loadProvider(): OracleProviderConfig {
     const raw = localStorage.getItem(PROVIDER_STORE_KEY);
     if (!raw) return DEFAULT_PROVIDER;
     const p = JSON.parse(raw) as OracleProviderConfig;
-    if (p && (p.kind === 'builtin' || p.kind === 'openai' || p.kind === 'anthropic' || p.kind === 'local')) {
+    if (p && (p.kind === 'builtin' || p.kind === 'openai' || p.kind === 'anthropic' || p.kind === 'gemini' || p.kind === 'local')) {
       return { kind: p.kind as ProviderKind, label: p.label, baseUrl: p.baseUrl, apiKey: p.apiKey, model: p.model, temperature: p.temperature, forceCpu: p.forceCpu, relayUrl: p.relayUrl };
     }
   } catch {
@@ -118,6 +130,9 @@ function loadProvider(): OracleProviderConfig {
 function matchPresetKey(p: OracleProviderConfig): string {
   if (p.kind === 'builtin') return 'builtin';
   if (p.kind === 'anthropic') return 'anthropic';
+  if (p.kind === 'gemini') {
+    return p.model?.includes('argon') ? 'gemini-argon' : p.model?.trim() ? 'gemini-flash' : 'custom';
+  }
   if (p.kind === 'local') {
     for (const pre of PROVIDER_PRESETS) {
       if (pre.key !== 'custom' && pre.config.kind === 'local' && pre.config.model === p.model) return pre.key;
@@ -125,7 +140,13 @@ function matchPresetKey(p: OracleProviderConfig): string {
     return 'custom';
   }
   for (const pre of PROVIDER_PRESETS) {
-    if (pre.key !== 'custom' && pre.config.kind === 'openai' && p.baseUrl && pre.config.baseUrl === p.baseUrl) return pre.key;
+    if (pre.key === 'custom' || pre.config.kind !== 'openai' || !p.baseUrl || pre.config.baseUrl !== p.baseUrl) continue;
+    // Naive 双预设共用 baseUrl——按模型名区分高亮
+    if (pre.key === 'naive-flash' || pre.key === 'naive-lite') {
+      if (pre.config.model === p.model) return pre.key;
+      continue;
+    }
+    return pre.key;
   }
   return 'custom';
 }
@@ -484,9 +505,18 @@ function Empty({ onPick }: { onPick: (m: 'narrate' | 'analyze' | 'prophesy' | 'c
 
 function ProviderConfig({ provider, onApply }: { provider: OracleProviderConfig; onApply: (p: OracleProviderConfig) => void }) {
   const [test, setTest] = useState<{ state: 'idle' | 'testing' | 'ok' | 'fail'; msg?: string }>({ state: 'idle' });
+  // 惰性初始化：挂载时读一次云端后端覆写（避免 effect 内同步 setState 的级联渲染）
+  const [cloudBe, setCloudBe] = useState(() => loadCloudBackendOverride());
   const activeKey = matchPresetKey(provider);
   const isBuiltin = provider.kind === 'builtin';
   const isLocal = provider.kind === 'local';
+  // v0.84 防坑警示（承接并行线 needsRelayWarn 思路，口径更新）：CORS 白名单厂商
+  // 选中且既无中继也无云端后端覆写时给显眼提示（用户实测高频掉坑点——不等失败才教育）
+  const needsCloudWarn =
+    provider.kind === 'openai' &&
+    /bigmodel\.cn|api\.naive\.ai|spark-api-open\.xf-yun|api\.hunyuan\.cloud\.tencent/.test(provider.baseUrl ?? '') &&
+    !provider.relayUrl?.trim() &&
+    !cloudBe.trim();
 
   /** 测试连通：走 routeCallModel 全路由（中继→本站后端→浏览器直连），与真实对话完全同路径 */
   const runTest = useCallback(async () => {
@@ -536,12 +566,19 @@ function ProviderConfig({ provider, onApply }: { provider: OracleProviderConfig;
         })}
       </div>
 
+      {/* CORS 白名单厂商无后端警示（v0.84）：预设点选即提示，不等失败 */}
+      {needsCloudWarn && (
+        <p className="rounded-sm border border-red-400/40 bg-red-400/10 px-1.5 py-1 text-[9px] leading-relaxed text-red-300">
+          该厂商官方端点为服务端 CORS 白名单制（实测 2026-11-14，只放行其自家域名），浏览器直连必被拒——这不是配置问题。GLM 请改用「硅基流动·GLM直连」预设（同款开权重 GLM，直连可用）；确需官方端点请在下方「中继后端」或「云端后端」填可达地址转发。
+        </p>
+      )}
+
       {/* 端点配置（内置 Z.ai 免密钥，仅温度） */}
       {isBuiltin || isLocal ? (
         <p className="rounded-sm border border-teal-400/30 bg-teal-400/5 px-1.5 py-1 text-[9px] leading-relaxed text-teal-300/80">
           {isLocal
-            ? '本地模型在浏览器端直接运行（transformers.js），无需服务端与密钥；首次使用会下载模型权重（约几百 MB），随后浏览器缓存离线可用。'
-            : '内置 Z.ai 经后端直连，无需密钥；静态托管下需部署中继后端（见下）。'}
+            ? '本地模型在浏览器端直接运行（transformers.js），无需服务端与密钥；首次使用会下载模型权重（约几百 MB），随后浏览器缓存离线可用。注意：需支持 WebAssembly 的系统浏览器（Safari/Chrome）；WPS/微信等内嵌浏览器可能不兼容，报初始化错误时请换系统浏览器打开。'
+            : '内置 Z.ai 经服务端转发（同源后端 / 云端后端 Worker），无需密钥；两者皆不可达时（如大陆线路 workers.dev 被污染）可改用直连厂商（DeepSeek/Kimi/千问/硅基流动）或本地模型。'}
         </p>
       ) : (
         <div className="flex flex-col gap-1.5">
@@ -550,7 +587,13 @@ function ProviderConfig({ provider, onApply }: { provider: OracleProviderConfig;
             <input
               value={provider.baseUrl ?? ''}
               onChange={(e) => onApply({ ...provider, baseUrl: e.target.value })}
-              placeholder="https://api.example.com/v1"
+              placeholder={
+                provider.kind === 'gemini'
+                  ? 'https://generativelanguage.googleapis.com（可留空）'
+                  : provider.kind === 'anthropic'
+                    ? 'https://api.anthropic.com'
+                    : 'https://api.example.com/v1'
+              }
               spellCheck={false}
               className={inputCls}
               aria-label="API Base URL"
@@ -561,7 +604,13 @@ function ProviderConfig({ provider, onApply }: { provider: OracleProviderConfig;
             <input
               value={provider.model ?? ''}
               onChange={(e) => onApply({ ...provider, model: e.target.value })}
-              placeholder="model-name"
+              placeholder={
+                provider.kind === 'gemini'
+                  ? 'gemini-3.8-flash / gemini-4-argon / gemini-3.1-pro'
+                  : provider.kind === 'anthropic'
+                    ? 'claude-sonnet-5-5 / claude-opus-5-5'
+                    : 'model-name'
+              }
               spellCheck={false}
               className={inputCls}
               aria-label="模型名"
@@ -573,7 +622,7 @@ function ProviderConfig({ provider, onApply }: { provider: OracleProviderConfig;
               type="password"
               value={provider.apiKey ?? ''}
               onChange={(e) => onApply({ ...provider, apiKey: e.target.value })}
-              placeholder="sk-…"
+              placeholder={provider.kind === 'gemini' ? 'AIza…（Google AI Studio 申请）' : 'sk-…'}
               spellCheck={false}
               autoComplete="off"
               className={inputCls}
@@ -596,11 +645,32 @@ function ProviderConfig({ provider, onApply }: { provider: OracleProviderConfig;
             aria-label="中继后端地址"
           />
           <span className="text-[8px] leading-relaxed text-zinc-600">
-            填入后所有云端请求改经该后端转发（内网网关可填 /api/oracle/agent?XTransformPort=8787）；留空则自动路由：本站后端 → 浏览器直连厂商。
+            填入后所有云端请求改经该后端转发（内网网关可填 /api/oracle/agent?XTransformPort=8787）；留空则自动路由：本站后端 → 浏览器直连厂商 → 云端后端兜底。
           </span>
-          {/* 大陆直连提示（时代深化）：无需中继的三家大陆厂商——填 Key 即浏览器直连 */}
+          {/* 大陆直连提示（v9 实测 2026-11-14）：七家支持浏览器 CORS 直连；白名单制厂商点名事实与替代路线 */}
           <span className="mt-1 rounded-sm border border-teal-800/60 bg-teal-500/10 px-1.5 py-1 text-[8px] leading-relaxed text-teal-300">
-            大陆直连：DeepSeek / Kimi / 通义千问三家的 API 支持浏览器 CORS——选择对应预设并填入 API Key 即可直连使用，无需中继后端与自定义域名（智谱 GLM 不支持 CORS 不在此列）。
+            大陆直连实测（2026-11-14，浏览器预检+真实请求双验证）：DeepSeek / Kimi / 通义千问 / 硅基流动 / 魔搭 / MiniMax / 火山方舟支持浏览器 CORS——选预设填 Key 即直连，无需任何后端与自定义域名。GLM 直连用「硅基流动·GLM直连」预设（zai-org/GLM-5.3-Flash，开权重同款 GLM；模型名可换模型广场任意模型如 Kimi-K2.7 / DeepSeek-V3.2 / Qwen3.5）。智谱 GLM 官方 / Naive 官方 / 讯飞 / 混元为服务端 CORS 白名单制（只放行自家域名，前端无法绕过）——GLM 走硅基流动，Naive 需可达的云端后端。Anthropic / Gemini 官方端点支持直连与原生函数调用，但需可访问国际网络。
+          </span>
+        </label>
+      )}
+
+      {/* 云端后端兜底（v9）：直连失败时自动降级 / CORS 白名单厂商（智谱官方、Naive）与内置 Z.ai 的转发通道 */}
+      {!isLocal && (
+        <label className="flex flex-col gap-0.5">
+          <span className={labelCls}>云端后端（可选覆写）</span>
+          <input
+            value={cloudBe}
+            onChange={(e) => {
+              setCloudBe(e.target.value);
+              storeCloudBackendOverride(e.target.value);
+            }}
+            placeholder="https://pwb-oracle-relay.yeyilin2010.workers.dev（默认）"
+            spellCheck={false}
+            className={inputCls}
+            aria-label="云端后端地址"
+          />
+          <span className="text-[8px] leading-relaxed text-zinc-600">
+            浏览器直连失败时的自动兜底，也是 CORS 白名单厂商（智谱 GLM 官方 / Naive）与内置 Z.ai 的唯一通路。留空 = 官方 workers.dev；大陆线路该域名常被 DNS 污染——绑定自定义域名后在此填入即根治，也可填任何可达的自建中继。
           </span>
         </label>
       )}
@@ -687,7 +757,7 @@ function ProviderConfig({ provider, onApply }: { provider: OracleProviderConfig;
       )}
 
       <p className="text-[8px] leading-relaxed text-zinc-600">
-        apiKey 仅存本浏览器 localStorage；云端请求按「中继后端 → 本站后端 → 浏览器直连」路由转发至厂商——不出现在日志与世界存档中。
+        apiKey 仅存本浏览器 localStorage；云端请求按「中继后端 → 本站后端 → 浏览器直连 → 云端后端兜底」路由转发至厂商——不出现在日志与世界存档中。
       </p>
     </div>
   );
@@ -925,21 +995,194 @@ function Switch_({ checked, id, name, onToggle }: { checked: boolean; id: string
   );
 }
 
+// ---------------- 权限中心（v5：把整个游戏当电脑的可调权限位） ----------------
+
+/** 权限位阶颜色系（read→write→mech→ui→root 递进） */
+const TIER_CLS: Record<PermTier, string> = {
+  read: 'border-sky-400/50 bg-sky-400/10 text-sky-300',
+  write: 'border-emerald-400/50 bg-emerald-400/10 text-emerald-300',
+  mech: 'border-fuchsia-400/50 bg-fuchsia-400/10 text-fuchsia-300',
+  ui: 'border-violet-400/50 bg-violet-400/10 text-violet-300',
+  root: 'border-red-400/60 bg-red-400/15 text-red-300',
+};
+
+const VERDICT_META: Record<string, { label: string; cls: string }> = {
+  ok: { label: '✓', cls: 'text-emerald-400' },
+  fail: { label: '✗', cls: 'text-red-400' },
+  deny: { label: '权限拦截', cls: 'text-amber-400' },
+  approve: { label: '已批准', cls: 'text-emerald-300' },
+  reject: { label: '已拒绝', cls: 'text-red-300' },
+};
+
+/** 权限中心视图：五档等级滑选 + ROOT 解锁 + 位阶批准开关 + 行为审计流 */
+function PermView({ perm, onChange }: { perm: OraclePermSettings; onChange: (p: OraclePermSettings) => void }) {
+  const oracleAudit = useGameStore((s) => s.oracleAudit);
+  const clearAudit = useGameStore((s) => s.clearOracleAudit);
+  const autoApprove = useGameStore((s) => s.oracleAutoApprove);
+  const setAutoApprove = useGameStore((s) => s.setOracleAutoApprove);
+
+  const setLevel = (lv: number): void => {
+    if (lv === 4 && !perm.rootAck) return; // ROOT 须先勾选解锁
+    onChange({ ...perm, level: lv });
+  };
+  const toggleConfirm = (tier: PermTier): void => {
+    const has = perm.confirm.includes(tier);
+    onChange({ ...perm, confirm: has ? perm.confirm.filter((t) => t !== tier) : [...perm.confirm, tier] });
+  };
+
+  return (
+    <div className="game-scroll min-h-0 flex-1 space-y-3 overflow-y-auto px-2 py-2 sm:max-h-[calc(100dvh-430px)]" style={{ scrollbarWidth: 'thin' }}>
+      {/* 等级选择：把整个游戏当电脑——五档权限 */}
+      <section aria-label="权限等级">
+        <h3 className="mb-1 text-[10px] font-black tracking-wider text-amber-300">权限等级（把游戏当作一台电脑）</h3>
+        <div className="space-y-1">
+          {PERM_LEVELS.map((lv) => {
+            const active = perm.level === lv.level;
+            const locked = lv.level === 4 && !perm.rootAck;
+            return (
+              <button
+                key={lv.level}
+                type="button"
+                onClick={() => setLevel(lv.level)}
+                disabled={locked}
+                aria-pressed={active}
+                title={lv.desc}
+                className={`flex w-full items-start gap-1.5 rounded-sm border-2 px-1.5 py-1 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                  active
+                    ? 'border-amber-400/70 bg-amber-400/15'
+                    : 'border-zinc-700/60 bg-zinc-800/40 hover:border-amber-400/40 hover:bg-zinc-800'
+                }`}
+              >
+                <span className={`mt-px shrink-0 rounded-sm border px-1 text-[9px] font-black ${lv.level === 4 ? 'border-red-400/60 bg-red-400/10 text-red-300' : 'border-zinc-600 bg-zinc-700/40 text-zinc-300'}`}>
+                  L{lv.level}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className={`block text-[10px] font-bold ${active ? 'text-amber-200' : 'text-zinc-300'}`}>
+                    {lv.name}{locked ? '（未解锁）' : ''}
+                  </span>
+                  <span className="block text-[9px] leading-snug text-zinc-500">{lv.desc}</span>
+                </span>
+                {lv.level === 4 && perm.rootAck && <LockOpen className="h-3 w-3 shrink-0 text-red-300" aria-label="ROOT 已解锁" />}
+                {locked && <Lock className="h-3 w-3 shrink-0 text-zinc-500" aria-label="ROOT 未解锁" />}
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* ROOT 解锁与批准开关 */}
+      <section aria-label="ROOT 解锁与批准策略" className="space-y-1.5">
+        <h3 className="text-[10px] font-black tracking-wider text-amber-300">ROOT 与批准策略</h3>
+        <button
+          type="button"
+          onClick={() => onChange({ ...perm, rootAck: !perm.rootAck, level: !perm.rootAck ? 4 : Math.min(perm.level, 3) })}
+          aria-pressed={perm.rootAck}
+          className={`flex w-full items-start gap-1.5 rounded-sm border-2 px-1.5 py-1 text-left transition-colors ${
+            perm.rootAck
+              ? 'border-red-400/60 bg-red-400/15'
+              : 'border-zinc-700/60 bg-zinc-800/40 hover:border-red-400/40'
+          }`}
+        >
+          <ShieldAlert className={`mt-px h-3.5 w-3.5 shrink-0 ${perm.rootAck ? 'text-red-300' : 'text-zinc-500'}`} aria-hidden />
+          <span className="min-w-0 flex-1">
+            <span className={`block text-[10px] font-bold ${perm.rootAck ? 'text-red-200' : 'text-zinc-300'}`}>
+              {perm.rootAck ? 'ROOT 已解锁' : '解锁 ROOT 根权限'}
+            </span>
+            <span className="block text-[9px] leading-snug text-zinc-500">
+              神谕获得 run_script 根壳：任意 JavaScript 直写引擎内核（创造无工具覆盖的新机制/实时改写游戏规则）。
+              关闭即收回。根壳禁浏览器外联（fetch/localStorage 等），同步死循环会被拒绝，但大计算仍可能卡顿页面——请自行斟酌。
+            </span>
+          </span>
+        </button>
+        <div className="rounded-sm border-2 border-zinc-700/60 bg-zinc-800/40 px-1.5 py-1">
+          <p className="text-[9px] font-bold text-zinc-400">执行前须经我批准的位阶：</p>
+          <div className="mt-1 flex flex-wrap gap-1">
+            {(['read', 'write', 'mech', 'ui', 'root'] as const).map((tier) => {
+              const on = perm.confirm.includes(tier);
+              const unlocked = PERM_LEVELS[perm.level].tiers.includes(tier) && (tier !== 'root' || perm.rootAck);
+              return (
+                <button
+                  key={tier}
+                  type="button"
+                  onClick={() => toggleConfirm(tier)}
+                  aria-pressed={on}
+                  disabled={!unlocked}
+                  title={on ? `点击取消「${TIER_LABEL[tier]}」逐次批准` : `点击开启「${TIER_LABEL[tier]}」逐次批准`}
+                  className={`rounded-sm border-2 px-1.5 py-0.5 text-[9px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                    on ? TIER_CLS[tier] : 'border-zinc-700 bg-zinc-800 text-zinc-400 hover:border-zinc-500'
+                  }`}
+                >
+                  {TIER_LABEL[tier]}·{on ? '批准' : '自动'}
+                </button>
+              );
+            })}
+          </div>
+          <label className="mt-1.5 flex cursor-pointer items-center gap-1 text-[9px] text-zinc-400">
+            <input type="checkbox" checked={autoApprove} onChange={(e) => setAutoApprove(e.target.checked)} className="h-3 w-3 accent-amber-400" />
+            本回合免确认（agent 任务全程放行待批准位阶；回合结束自动复位）
+          </label>
+        </div>
+      </section>
+
+      {/* 行为审计流 */}
+      <section aria-label="神谕行为审计">
+        <div className="mb-1 flex items-center gap-1.5">
+          <h3 className="text-[10px] font-black tracking-wider text-amber-300">行为审计</h3>
+          <span className="rounded-sm border border-zinc-600 bg-zinc-800 px-1 text-[9px] font-bold text-zinc-400">{oracleAudit.length}</span>
+          {oracleAudit.length > 0 && (
+            <Button
+              variant="ghost" size="sm"
+              onClick={clearAudit}
+              aria-label="清空审计流"
+              className="ml-auto h-5 gap-1 rounded-sm border-2 border-transparent px-1 text-[9px] font-bold text-zinc-500 hover:text-zinc-200"
+            >
+              <Eraser className="h-3 w-3" aria-hidden /> 清空
+            </Button>
+          )}
+        </div>
+        {oracleAudit.length === 0 ? (
+          <p className="rounded-sm border-2 border-dashed border-zinc-700/60 px-2 py-2 text-center text-[9px] text-zinc-500">
+            神谕每次工具调用的权限判定与结果都会记录在此
+          </p>
+        ) : (
+          <ul className="space-y-1">
+            {oracleAudit.slice(-30).reverse().map((e, i) => (
+              <li key={`${e.ts}-${i}`} className="flex items-center gap-1 rounded-sm border-2 border-zinc-800 bg-zinc-900/60 px-1.5 py-0.5">
+                <span className="shrink-0 font-mono text-[8px] text-zinc-600">{new Date(e.ts).toISOString().slice(11, 19)}</span>
+                <span className={`shrink-0 rounded-sm border px-1 text-[8px] font-bold ${TIER_CLS[e.tier]}`}>{TIER_LABEL[e.tier]}</span>
+                <span className="min-w-0 flex-1 truncate font-mono text-[9px] text-zinc-300">{e.name}</span>
+                <span className={`shrink-0 text-[8px] font-bold ${VERDICT_META[e.verdict]?.cls ?? 'text-zinc-400'}`}>{VERDICT_META[e.verdict]?.label ?? e.verdict}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
+
 // ---------------- 面板主体 ----------------
 
 function OracleBody() {
   const { oracleMsgs, oracleBusy, addOracleMsg, clearOracle, setOracleBusy } = useGameStore();
+  /** 权限审批队列（v5：位阶开启「执行前批准」时挂起等待——审批条渲染源） */
+  const oracleApproval = useGameStore((s) => s.oracleApproval);
   const [input, setInput] = useState('');
   const [error, setError] = useState<string | null>(null);
   /** 深度思考开关（UI 状态保留：agent 循环当前固定 deep:false，厂商侧 reasoning 流已就绪） */
   const [deep, setDeep] = useState(false);
-  /** 视图切换：chat=会话流 / laws=Agent 法则管理 */
-  const [view, setView] = useState<'chat' | 'laws'>('chat');
+  /** 视图切换：chat=会话流 / laws=Agent 法则管理 / perm=权限中心 */
+  const [view, setView] = useState<'chat' | 'laws' | 'perm'>('chat');
   /** 当前厂商配置（localStorage 'oracle-provider-v1' 持久化） */
   const [provider, setProvider] = useState<OracleProviderConfig>(DEFAULT_PROVIDER);
   const [cfgOpen, setCfgOpen] = useState(false);
   /** dsh 持久会话面（M-O4 相三前端接线，localStorage 持久化）：中继后端专属——服务端权威历史 */
   const [dshOn, setDshOn] = useState(false);
+  /** 神谕权限设置（v5：五档可调 + 位阶批准开关 + ROOT 解锁；localStorage 'oracle-perm-v5'） */
+  const [perm, setPerm] = useState<OraclePermSettings>(DEFAULT_PERM_SETTINGS);
+  useEffect(() => {
+    setPerm(loadPermSettings());
+  }, []);
   /** 持久会话 id（localStorage 恢复 → 切后台/刷新续跑的服务端历史锚点） */
   const [sessionId, setSessionId] = useState('');
   /** agent 运行中的实时流（阶段/工具卡/思考流/逐 token 正文） */
@@ -1011,7 +1254,7 @@ function OracleBody() {
       const history: AgentChatMessage[] = dshOn
         ? []
         : [
-            { role: 'assistant', content: buildSystemPrompt(renderToolCatalog()) },
+            { role: 'assistant', content: buildSystemPrompt(renderToolCatalog(), { native: false, perm }) },
             ...st.oracleMsgs.slice(-8).map((m): AgentChatMessage => ({
               role: m.role === 'user' ? 'user' : 'assistant',
               content:
@@ -1142,9 +1385,22 @@ function OracleBody() {
                   });
                   return { ...prev, tools };
                 }),
-            },
+              },
               400, // 超级演化轮：取消轮数限制（400 = 事实上无限；agent 内置同签名失败/无进展双守卫防失控）
               deep,
+              {
+                // v5 Root Agent：权限闸门 + 原生函数调用（v7 三协议：openai tool_calls /
+                // anthropic tool_use / gemini functionCall 直连时下发结构化 tools，
+                // 中继/本站后端/local 自动回退旧 JSON 协议）
+                perms: perm,
+                nativeTools:
+                  (provider.kind === 'openai' || provider.kind === 'anthropic' || provider.kind === 'gemini') &&
+                  !provider.relayUrl?.trim() &&
+                  !dshOn
+                    ? buildNativeToolParams(PERM_LEVELS[perm.level].tiers)
+                    : undefined,
+                systemPromptNative: buildSystemPrompt(renderToolCatalog(), { native: true, perm }),
+              },
             );
         addOracleMsg({
           role: 'oracle',
@@ -1162,9 +1418,13 @@ function OracleBody() {
         setOracleBusy(false);
         setLive(null);
         abortRef.current = null;
+        // v5：回合结束——免确认复位；挂起的审批作废（拒绝）
+        const gst = useGameStore.getState();
+        if (gst.oracleAutoApprove) gst.setOracleAutoApprove(false);
+        if (gst.oracleApproval) gst.resolveOracleApproval(false);
       }
     },
-    [provider, addOracleMsg, setOracleBusy, deep, dshOn, sessionId],
+    [provider, addOracleMsg, setOracleBusy, deep, dshOn, sessionId, perm],
   );
 
   /** 中止当前 agent 循环 */
@@ -1271,6 +1531,24 @@ function OracleBody() {
         <Button
           variant="ghost"
           size="sm"
+          onClick={() => setView((v) => (v === 'perm' ? 'chat' : 'perm'))}
+          aria-pressed={view === 'perm'}
+          aria-label="权限中心"
+          title={`权限中心：当前 L${perm.level} ${PERM_LEVELS[perm.level].name}${perm.rootAck ? '（ROOT 已解锁）' : '（ROOT 未解锁）'}——五档可调权限位阶`}
+          className={`h-6 shrink-0 gap-1 rounded-sm border-2 px-1.5 text-[10px] font-bold transition-colors ${
+            view === 'perm'
+              ? 'border-amber-400/60 bg-amber-400/15 text-amber-300'
+              : perm.level >= 4 && perm.rootAck
+                ? 'border-red-400/50 bg-red-400/10 text-red-300 hover:border-red-400/70'
+                : 'border-zinc-700/70 bg-zinc-800/50 text-zinc-400 hover:border-amber-400/40 hover:text-amber-300'
+          }`}
+        >
+          {perm.level >= 4 ? <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden /> : <Shield className="h-3.5 w-3.5 shrink-0" aria-hidden />}
+          <span className="shrink-0">L{perm.level}·{PERM_LEVELS[perm.level].name}</span>
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
           onClick={() => setView((v) => (v === 'laws' ? 'chat' : 'laws'))}
           aria-pressed={view === 'laws'}
           aria-label="Agent 法则管理"
@@ -1318,9 +1596,11 @@ function OracleBody() {
         </Button>
       </div>
 
-      {/* 消息流 / 法则管理（同槽切换） */}
+      {/* 消息流 / 法则管理 / 权限中心（同槽切换） */}
       {view === 'laws' ? (
         <LawsView />
+      ) : view === 'perm' ? (
+        <PermView perm={perm} onChange={(p) => { setPerm(p); savePermSettings(p); }} />
       ) : (
         <div
           ref={scrollRef}
@@ -1337,6 +1617,43 @@ function OracleBody() {
               {oracleBusy && live && <LiveBubble live={live} />}
             </>
           )}
+        </div>
+      )}
+
+      {/* 权限审批条：位阶开启「执行前批准」时，agent 挂起等这一行裁决（允许/拒绝/免确认） */}
+      {oracleApproval && (
+        <div className="border-t-2 border-amber-400/40 bg-amber-400/10 px-2 py-1.5">
+          <div className="flex items-center gap-1.5">
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0 animate-pulse text-amber-300" aria-hidden />
+            <span className="min-w-0 flex-1 truncate text-[10px] font-bold text-amber-200" title={`${oracleApproval.name} 参数：${JSON.stringify(oracleApproval.args).slice(0, 300)}`}>
+              待批准：{oracleApproval.name}（{TIER_LABEL[oracleApproval.tier]}位阶）
+            </span>
+            <Button
+              variant="ghost" size="sm"
+              onClick={() => useGameStore.getState().resolveOracleApproval(true)}
+              className="h-6 shrink-0 gap-1 rounded-sm border-2 border-emerald-400/60 bg-emerald-400/15 px-1.5 text-[10px] font-bold text-emerald-300 hover:bg-emerald-400/25"
+            >
+              <CheckCircle2 className="h-3 w-3" aria-hidden /> 允许
+            </Button>
+            <Button
+              variant="ghost" size="sm"
+              onClick={() => useGameStore.getState().resolveOracleApproval(false)}
+              className="h-6 shrink-0 gap-1 rounded-sm border-2 border-red-400/60 bg-red-400/10 px-1.5 text-[10px] font-bold text-red-300 hover:bg-red-400/25"
+            >
+              <Ban className="h-3 w-3" aria-hidden /> 拒绝
+            </Button>
+            <Button
+              variant="ghost" size="sm"
+              onClick={() => useGameStore.getState().setOracleAutoApprove(true)}
+              title="本次任务全程放行该位阶（回合结束自动复位）"
+              className="h-6 shrink-0 gap-1 rounded-sm border-2 border-zinc-600 bg-zinc-800/60 px-1.5 text-[10px] font-bold text-zinc-300 hover:bg-zinc-700"
+            >
+              <LockOpen className="h-3 w-3" aria-hidden /> 免确认
+            </Button>
+          </div>
+          <p className="mt-1 line-clamp-2 font-mono text-[9px] leading-snug break-words text-amber-200/70">
+            {JSON.stringify(oracleApproval.args).slice(0, 220)}
+          </p>
         </div>
       )}
 

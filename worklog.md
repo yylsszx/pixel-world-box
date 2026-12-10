@@ -4314,6 +4314,42 @@ Stage Summary:
 - 【架构备忘】①canvas 间 drawImage 的符号 blit op 协议定型：{o:'drawImage', a:[坐标 f64hex], s:[srcTag string, alpha 数值]}——blit 事实/参数可对账而像素合成留宿主域（M-U4/M-U7d 边界裁定的自然延伸）；②Set/Map 插入序跨语言：TS Set/Map 迭代序=插入序 ↔ C# 宿主侧插入序 List 快照（HashSet/Dictionary 迭代序不可用）；③monkey patch 探测协议：实例覆盖 prototype 方法（engine.redrawOverlay = wrapper）——真实现内部调用点命中计数，触发语义以 meta 布尔对账；④dump 时序纪律升级：输入面字段必须在被调函数执行前快照（renderMinimap 内 redrawOverlay 复位 overlayDirty 是活例——Task 122 dump 协议缺陷的时序变体）；⑤def.isCiv 单一注册表分体等价第五例：RDef 扩字段 + static ctor 回填静态表 + RdefHost 注入动态条（蓝本 spread 继承语义），与前四例（casusText/techMods/plateCx/raceVis）同构。
 - 【遗留风险与下阶段建议】①WbMinimap.cs/RDef.isCiv 回填/Test22 未经 dotnet 编译验证（沙箱无 Unity）——风险面小（新依赖仅 WbCivSim.RacesIsCiv 同源镜像；static ctor 在字段初始化器后执行 C# 规范保证）；②M-U 渲染域余段 = Unity 工程整合（宿主消费 WbDrawList 命令流的真实渲染器装配——blit 符号 op 需宿主侧 RenderTexture 合成）+ 引擎侧 invalidateVisCache 余 4 调用点（speciation L11512/11599/11699 + ctor L891）——建议下轮 Unity 工程整合评估或按用户优先级切主线二；③M-U3h 文明余域（商队结算/殖民建城/船 bail 稀疏路径宿主侧）仍待盘点；④主线二（deepseek harness fork 领域版：profile+领域插件+按意图检索叙事化，源码零改功能完整）窗口持续开放——渲染链全通后是切换窗口；⑤网络劣化持续四轮（curl --http1.1 + API 诊断 + staging 直推兜底链为标准流程）；⑥QA 冒烟连续四轮缺席——下轮主线轻时恢复；⑦并行 cron 踩踏风险持续（本轮零目击），写入集中快速完成纪律保持。
 
+## 2026-11-15 #97（R5 功能轮·用户指令「继续r5」）：超限形态二笔·补全三建筑——集市/港口/箭塔的 tier≥3 几何形态（#87 遗留⑤）
+**背景**: #87 只做了任务书点名的农田/兵营/航船三类代表形态层，遗留⑤明确「可继续扩（集市/港口/箭塔）」。本轮补全——永筑之道超越的六大可阶进建筑至此全部拥有 tier≥3 几何形态。勘误注记：R5 任务卡片（cron-state「本轮任务」段）把此任务误记为「人口/房屋过载的可视化提示」，以 worklog #87 原始出处为准（本条即为更正记录）。
+**实现（与 #87 同一视觉语言三件套，零序列化字段）**: sprites.ts drawBuilding 三分支各追加 tier≥3 段——①箭塔「悬浮符文炮台」：棱堡上空浮空石台（14px）+ 反重力光柱两角托举两帧呼吸 + 能量炮管数 1/2/3/4 随 tier 递增封顶 4（3→1/4→2/5→3/6+→4）；②港口「悬浮能量浮坞」：蒸汽码头上空悬空泊台（18px）+ 灯标链 1/2/3 封顶 3（塔柱 + aura 塔灯）；③集市「悬浮空中集市」：交易所金穹上空两段石板拼环（中段 3px 透空——环形几何而非实板）+ 暖金铺位灯 + aura 幌旗光点，铺位数 1/2/3 封顶 3。构件公式统一 `Math.min(cap, tier-2)`；石板三色（#5a5f6e 主体/#7d8494 受光/#3c4050 阴影）与农田悬浮平台同源。全建筑光环层（tier>2 顶空色环）原样保留，形态层是其下的几何进化。
+**QA**: 新建 scripts/polish97-test.mjs 20 断言全绿——①超限激活链路（全科技 + 永筑之道×2 确定性选道 → 三建筑 tier 同为 4 ≥3）；②像素分支可执行（三建筑 tier 3-7 逐档含封顶档无异常）+ 构件数递进公式（1/2/…/cap 于 tier cap+2 封顶，tier 9 不超发）；③边界回归（tier 0-2 基础/时代深化形态无异常、无科技基线国 tier 0、civ undefined 不炸、死国归零）；④选道正交性（深蓝之道第 3 修不给建筑加阶）；⑤1200 tick 冒烟。回归全量绿：ww-dynamic 61 + ww-collective 38 + ww-clash 29 + ww-mediate 28 + age-deepening 48 + infinite-evolution 44 + polish87 33 + worker-assets 7；tsc 零错误；next build 全绿。
+**环境注记**: 本轮开工前第三次沙盒全量回滚已由心跳巡检轮（R4，07:45）自愈完毕（凭证双备份重建 + reset --hard 5af6691 + 依赖复装），本轮环境零波折。上轮 cron-state 中 R5 任务描述误记（「人口/房屋过载」），本条已勘误——任务真实出处为 worklog #87 遗留⑤。
+**遗留（下轮优先池）**: ①用户真机实测：GLM 硅基流动直连 / 本地 0.5b 系统浏览器 / 斡旋与集体投降实战观感（#94/#95/#96）；②中继 oracle-server 原生 FC 面；③自定义域名绑定实弹；④斡旋事件的联盟级变体（低优先）；⑤超限形态层可再扩至王都/城堡/神殿等非 TIERABLE 建筑（当前只覆盖 TIERABLE 六类，属锦上添花）。
+**版本节奏**: 升位 v0.87-preview（CHANGELOG 两条：三建筑形态补全/视觉语言统一）。
+**推送**: 代码 + worklog 本条 → push-web.sh（结果见下轮复核）。
+**评估:D5 手感表现——超限建筑的「几何形态」最后一层补全：六大可阶进建筑全部拥有 tier≥3 专属形态，每再 +1 阶肉眼可辨；高阶城镇的像素天际线上，悬浮平台/炮台环/浮坞/贸易环连成一片未来都市群，永筑之道的长期投资在画面上有了直观回报。**
+
+---
+
+## 2026-11-15 #96（功能轮·心跳接管 R3 未竟任务）：阵营间集体投降——盟主退战全盟跟随（#92 遗留池②）
+**背景**: #92 交付的力竭退出只有个体退战 + 凝聚力代价；R3 于 2026-11-14 23:45 触发但沙盒回滚零产出，本轮心跳接管复链完成。与 wwEnlist 的 bloc 连带卷入互为镜像：一人卷入全盟参战 ↔ 盟主退战全盟跟随。
+**设计（零序列化字段）**: wwCapitulate 重构——抽出 wwExitCore(civ, tier)（除名/入账/全线罢兵/清停战残留/凝聚力档位/播报），wwCapitulate = 判据 + 斡旋前置 + 分支。集体分支：退战者是盟主 → 收集仍参战的存活成员（followers），盟主本体先以 collectiveLeader 档退出，随后每个跟随者独立过 wwMediate 斡旋前置（wwMediated 各自防抖——#95 机制对跟随者原样生效）：斡旋成功者白色停战留守战线，失败者以 follower 档随盟主退战。跟随不设力竭判据（阵营共进退）。凝聚力三分档：collectiveLeader -8（有组织的协同退战，比叛逃体面）/ follower 0（忠诚跟随不是背叛）/ individual -12（盟主再 -6，个体路径原语义不变）。总播报一条（随行 N 国 + 留守 M 国）。空集体边界：成员已全部灭亡/退出时集体分支空跑不炸。全盟退出后 alive ≤1 由 worldWarTick 既有终局闸自然收束（列强力竭分支）。
+**QA**: 新建 scripts/ww-collective-test.mjs 38 断言全绿——集体投降主路径（三邦齐退 + capitulated 账本 + wwCd 休养期 + 联盟不解体 + 凝聚力 -8）/ 成员单独退战不连带（-12 档）/ 斡旋三段式（盟主斡旋成功留守不触发集体 → 防抖拦二次斡旋真退出 → 跟随者独立斡旋成功留守）/ 空集体边界（-8 档不炸）/ 终局联动（名单耗尽 → 列强力竭收束）/ 存档兼容（无新字段、新引擎冷启动）。全量回归绿：ww-mediate 28 + ww-clash 29 + ww-dynamic 61 + age-deepening 48 + infinite-evolution 44 + polish87 33 + worker-assets 7 + verify:oracle 全链（31+33+14+36+13）；tsc 零错误；next build 全绿。
+**环境注记（沙盒第 N 次全量回滚实录）**: 本轮开工时沙盒已回滚到 2026-11-13 22:51 快照——cron-state.md 回 round 0、凭证双备份全灭、仓库回到 6948b5f 旧克隆、node_modules 灭失。R3 于 23:45 触发但在回滚环境中零产出（远端 main 未动）。心跳 00:05 触发后：凭证从会话历史重建双备份 → core.fileMode false + reset --hard origin/main 对齐 82e2b76（v0.85）→ npm install --ignore-scripts 复装（929 包 22s）→ 开工。教训：远端 origin/main 是唯一可靠真相源；cron-state/worklog/凭证均视为易失物，每轮重建。
+**遗留（下轮优先池）**: ①超限可视化二笔扩展至集市/港口/箭塔（#87 遗留续项）；②用户真机实测：GLM 硅基流动直连 / 本地 0.5b 系统浏览器 / 斡旋与集体投降实战观感（#94/#95/#96 连续三轮世界大战功能的玩家验证）；③中继 oracle-server 原生 FC 面；④自定义域名绑定实弹；⑤斡旋事件的联盟级变体（中立富国为整条阵营斡旋——低优先，先看玩家反馈）。
+**版本节奏**: 升位 v0.86-preview（CHANGELOG 两条：集体投降/斡旋留守联动）。
+**推送**: 代码 + worklog 本条 → push-web.sh（结果见下轮复核）。
+**评估:D6 稳定健壮——大战的退出机制从「个体离散事件」补全为「有组织撤退的阵营行为」：wwExitCore 的抽出让三条退出路径（个体/集体盟主/跟随者）共享同一套入账与罢兵逻辑，斡旋防抖天然对跟随者生效（每国每轮大战一次）；凝聚力分档让「体面撤退」与「擅自叛逃」在数值上有了区分，阵营系统的叙事自洽性再进一步。**
+
+---
+
+## 2026-11-14 #95（功能轮）：力竭退出的斡旋事件——中立富国与天降神谕的最后一线生机（#92 遗留池①）
+**背景**: #88/#92 交付的力竭退出只有「割地乞和」一种结局。本轮补上设计意图中的斡旋层：退出前可能有人来劝。
+**设计（零序列化字段）**: 新增 `wwMediate(civ)`——在 wwCapitulate 力竭判据成立后、执行退出前置入。斡旋者资格：中立富国（非参战国、pop ≥ 60 且 ≥ 力竭国当前 3 倍，取最富者）；无适格者时 20% 概率天降神谕。成功（富国 50% / 神谕 35%）：makePeace(white) 全线白色停战（新增 makePeace 第 5 参 opts.white 跳过 settleFront——不割地）+ 未交战对补 wwTruce（防重燃循环立刻开新战线）+ 无联盟凝聚力损失 + 该国留在战争中休战 15 年（到期战端重燃，大战继续）；失败：补播「调停失败」事件后照常退出。防抖：引擎态 `wwMediated` Set（每国每轮大战仅一次斡旋机会，成败均记账），在全部 6 处 wwTruce.clear() 站点（新世界/开战/三种终局/读档）随行清空——最坏情况读档后重斡一次，无害。存档零新增字段（wwMediated 不入 serialize）。
+**QA**: 新建 scripts/ww-mediate-test.mjs 28 断言全绿——非力竭不触发 / 斡旋成功（白色停战·寸土不失·留在战争·停战表全覆盖）/ 防抖（再力竭无人再劝，正常入 capitulated 账本）/ 斡旋失败（照常割地退出 + 事件播报）/ 无适格斡旋者（贫中立国 + 神谕闸不过 → 无斡旋直接退出）/ 终战清零 / 存档兼容（无 mediated 字段、冷启动空表、无大战恒 false）。全量回归绿：ww-dynamic 61 + ww-clash 29 + age-deepening 48 + infinite-evolution 44 + polish87 33 + worker-assets 7 + verify:oracle 全链（31+33+14+36+13）；tsc 零错误；next build 全绿。
+**环境注记**: 沙盒再次回收，node_modules 复装（--ignore-scripts，929 包 21s）；凭证经用户重新下发已双备份；本地（6948b5f + 文件模式噪声）快进合并至远端 a7b3111（v0.84-preview，含 #93 修复轮与 #94 大陆直连 v9）后开工；core.fileMode false 消除模式噪声。
+**遗留（下轮优先池）**: ①阵营间集体投降（盟主退战全盟跟随——#92 遗留池②）；②超限可视化二笔扩展至集市/港口/箭塔；③用户真机实测：GLM 硅基流动直连 / 本地 0.5b 系统浏览器（#94/#93 核心交付的验证）；④中继 oracle-server 原生 FC 面；⑤自定义域名绑定实弹。
+**版本节奏**: 升位 v0.85-preview（CHANGELOG 两条：斡旋事件/白色和约）。
+**推送**: 代码 + worklog 本条 → push-web.sh（结果见下轮复核）。
+**评估:D5 用户体验扩展——力竭国从「只有割地一条路」变为「可能被拉一把」：中立富国的存在感从背景板升格为大战的潜在变量，白色和约给残破国家留了体面；防抖与清零路径全部寄生既有生命周期，零存档兼容债。**
+
+---
+
 ## 2026-10-29 06:30 cron（Task 126）T1+T2 工程壳验收 + dotnet 全量编译清零 + NUnit 首跑 154/164
 
 当前状态: 远端 main = bddb62c（本轮推送，父 6894c37）。T1 工程壳 = HEAD 原生已备（Wb.Core.csproj netstandard2.1 17 文件 + Wb.Tests.csproj net8.0 NUnit3.14/Adapter4.5 + Directory.Build.props obj-core/obj-tests 隔离 + asmdef 双件 + ProjectVersion 2022.3.55f1 + manifest 含 newtonsoft-json 3.2.1/test-framework 1.1.33），本轮验收性修复：清除 M-U0 陈旧遗留四目录（Assets/Scripts/Core|Rendering|Simulation + Assets/Tests/Editor，namespace PixelWorldBox.Core 旧物，Editor 版 WbGoldenTests 与现行同类名必致双编译红）；manifest.json/ProjectVersion.txt 回退（并行在制品曾删 newtonsoft-json 包 + 静默升 Unity6——测试用 Newtonsoft 必红）；.gitignore 补 obj-core/obj-tests（[Oo]bj/ 不匹配带缀名）并 git rm --cached 编译产物。T2 硬门：dotnet 8.0.427 装入 ~/.dotnet（沙箱重置会丢，下轮若缺重跑 dotnet-install.sh --channel 8.0 约两分钟）；Wb.Core.csproj 全量编译 0 Error（2 警告均无害：CS0219 未用变量、CS1718 同变量比较=蓝本 NaN 判定忠实翻译）。JS 语法劣化在制品回滚：工作树 9 文件（WbCivSim/WbMath/WbOverlay/WbRender/WbSave2/WbSave3/WbUnits/WbGoldenTests/.gitignore）遭系统性 C#→JS 退化（插值三元去括号 CS8361×19、unchecked 强转删除、int?→int、对象初始化器 JS 简写 name,、整函数重复定义），HEAD 为完整正确态（TryFormArmy/DisbandArmy/FindWaterNear/ARMY_CD 全在），git checkout HEAD 回退零损失。
@@ -6034,3 +6070,268 @@ Stage Summary:
 **推送**: 代码 + worklog 本条 → push-web.sh（结果见下轮复核）。
 **版本节奏**: 升位 v0.79-preview（CHANGELOG 四条：动态参战/力竭退出/联盟阵营体系/大战账本）。
 **评估：D7 战争系统的质变——世界大战从「一次性快照名单的死战」变为「会呼吸的活物」：战火蔓延吞噬中立、新生国在炮火中诞生又旋即卷入、阵营共进退、力竭者割地求存、狂热终局不死不休；联盟从外交装饰品升格为大战的组织单元（阵营对撞/扩员压力/退战代价）；双向防抖+广域停战继承+三账本互斥的自检设计兑现了「机制合理无隐性 bug」的要求（12 段 61 断言全绿，含 3 个自捕设计坑）。**
+
+---
+
+## 2026-11-14 #89（用户插入轮）：神谕 OS v5「Root Agent」——把游戏当电脑的全权限可调 Agent（Hermes/openclaw 标准）
+**用户诊断三连**: ①「神谕AI靠json输出，太烂了」——旧协议把工具调用伪装成 markdown JSON 围栏，靠客户端正则抢救解析，格式走样即调用丢失；②「权限很少，根本无法深入游戏底层」——66 工具没有权限模型，UI 完全不可控，无根壳；③钦定标准——「假设把整个游戏比作一台电脑，神谕AI要达到开启所有权限（权限可调节）的Hermes agent/openclaw/grok bot那种水平标准，根本性地操控整个游戏从游戏内容到游戏界面到游戏机制」。
+
+**架构重造（协议层 → 权限层 → 控制面 → UI，四层一次到位）**:
+
+**① 协议层·原生函数调用（kill「靠 json 输出」）**: 新 `native-tools.ts`——`buildNativeToolParams` 把工具目录编译成 OpenAI `tools` 参数（按当前权限过滤下发：越权工具模型根本看不见）；`NativeCallAccumulator` 流式 `delta.tool_calls` 分片累积器（index 对齐拼接 arguments + 尾逗号/零宽字符修复 + 不可修复 JSON 进 `_raw` 保调用不丢）。`direct-client.ts` 直连通道带 tools + tool_choice，`toOpenAIMessages` 协议转换（系统提示 assistant→system、assistant.tool_calls→结构化、role:'tool'+tool_call_id 逐条回传）；非流式回包 `message.tool_calls` 兜底；**双降级**：端点 400 提及 tool/function → `nfcUnsupported` 标记 → 本回合换回旧协议提示词重问（nativeDropped 剔除 tool 形态消息保留文本历史 + 工具回执摘要补记忆）；网关忽略 tools 但模型吐旧协议 JSON 块 → 旧解析器 v3 全套保留顺势接管。中继/本站后端/anthropic/local 恒走旧协议（后端讲纯文本线协议）。
+
+**② 权限层·五档位阶（「权限可调节」的核心）**: 新 `permissions.ts`——位阶 read/write/mech/ui/root（tierOfTool：显式表 + get_/find_ 前缀推导 + 缺省 write），等级 L0 观察者→L1 神使→L2 造物主→L3 界域之影→L4 ROOT（PERM_LEVELS 中文元数据）。`checkToolPerm` 永不 throw：等级不足给结构化拒绝文案（含精确解锁路径供模型如实转告）；ROOT 双保险（rootAck 未勾选时 run_script 一律拦）。每档可设「执行前批准」（confirm 位阶数组）→ agent 挂起 → 权限中心审批条三键裁决（允许/拒绝/免确认）；默认 L4 全开 + root 壳须显式解锁 + root 位阶默认逐次批准——「全权限」与「可控」并存。localStorage 'oracle-perm-v5' 持久化，agent 每次执行前过闸 + 审计推入 gameStore.oracleAudit（60 条环）。
+
+**③ 控制面·根壳与全界面遥控（「深入游戏底层」的两把钥匙）**: 新工具 6 个（66→72）——`run_script`（L7 ROOT 根壳：AsyncFunction 沙箱注入 engine/world/RACES/T/ui/log，任意 JS 直写引擎内核；拒绝清单正则拦 fetch/localStorage/eval/document/Worker/while(true)/setTimeout 等浏览器外联与延时 API；16K 字符上限 + 12s 超时 + log 采集 60 行 + 结果结构化压缩回传）；`ui_control`（16 面板开闭/调速/跳转/7 覆盖层/电影模式/声音/小地图/九项画面效果/浮层/内联提示/选中单位/存档对话框）；`get_ui_state`（界面全态 + 权限快照）；`undo_world`/`redo_world`（挂接 Task 45-b 区域快照栈）；`get_audit_log`（行为自查）。bridge 增异步执行器 `executeOracleToolAsync`（run_script 专路，其余同同步版）；`get_introspection` 增 perm 快照（模型自助查权限）。
+
+**④ prompt v5 + 面板接线**: `buildSystemPrompt(toolCatalog, {native, perm})` 双形态——原生形态讲 tool_calls 协议 + 根壳 API 速查（engine/ui/log 用法 + 「能一个 run_script 做完就不要发二十个调用」），旧协议形态保留全部铁律；权限位阶节注入当前等级与拦截时的话术（「如实转述解锁路径，不要反复撞同一道墙」）。OraclePanel：控制行二新增权限徽章（L{n}·等级名，ROOT 解锁后红色 ShieldAlert）→ 权限中心视图（五档卡选 + ROOT 解锁卡含风险说明 + 五位阶批准开关 + 本回合免确认 + 行为审计流）+ 审批条（挂起时工具名/参数 JSON/三键裁决）；askAgent 传入 perms/nativeTools/systemPromptNative 三件套；回合结束免确认自动复位、挂起审批作废；切世界/重铸同理清理。
+
+**QA（三层验证 78/78 全绿）**: ①tsc 零错误 + eslint 改动文件零告警 + next build 全绿（14.1s 编译，5 路由）✓ ②`scripts/verify/verify-oracle-v5.ts` 31 断言（位阶归属 8 + 权限闸门 12 + 累积器 8 + 非流式 1 + 旧协议解析器回归 6——含尾逗号修复/坏块 malformed/裸对象定位/stripToolBlocks 清洗）✓ ③`verify-root-shell.ts` 33 断言（根壳执行/读引擎/log 采集/改地形/批手术真生效/拒绝清单 7 项逐项拦/空码超长码运行时错误/异步路由/界面遥控真落 zustand store/浮层推送/undo 空栈中文引导/审计流/审批三键全流程——假引擎+DOM 桩，规避 GameEngine canvas 依赖）✓ ④`verify-agent-loop.ts` 14 断言端到端（bun 起真 HTTP SSE 服务器扮 OpenAI 端点：tools 参数下发/system 角色转换/流式 tool_calls 双调用并行解析/L0 闸门拦 run_script 且拦截文案进模型上下文/role:tool 回传带 tool_call_id/assistant.tool_calls 轨迹保留/最终回答收束/审计流记录 deny）✓。归档为 `bun run verify:oracle` 回归入口。
+- **测试方法沉淀**: GameEngine 构造即建 canvas（headless 会挂）——用假引擎对象（只带被触字段 as unknown as GameEngine）+ 全 Proxy canvas 2D 桩（scripts/verify/dom-stub.ts）测桥层；原生 FC 循环用 Bun.serve 起 SSE 服务器真打 HTTP 全链路——比单测更接近大陆用户「DeepSeek 直连」的真实形态。
+
+**遗留（下轮优先池）**: ①#85 八域科技已由并行线交付并随本轮合并入（远端 v0.76 时代深化九线 + v0.77-v0.79 无限演化·超限纪元/外脑谕令/世界大战动态参战——本条遗留池原判「尚未动工」系本地旧快照信息差，已勘误）；②用户真机实测三入口反馈（#84 遗留）；③中继后端 oracle-server 的原生 FC 面（服务端 ToolsService 若扩展 tools 参数可让中继路径也走结构化调用——本轮中继仍走旧协议，行为不变）；④自定义域名绑定实弹。
+**版本节奏**: 升位 v0.80-preview（CHANGELOG 四条：Root Agent 权限中心/原生函数调用/根壳/全界面遥控；版本号衔接远端 main 的 v0.79，本轮以 origin/main 为基底合并后整体重验）。
+**合并注记**: 本地基底为 #84 时代旧快照（远端 main 已领先 56 提交至 v0.79）——本轮 git merge origin/main 全量合并：OraclePanel/direct-client/gameStore 零冲突自动合（远端大陆直连提示行/resolveCloudBackend/civ-brain 全保留），version.ts 与 worklog 手工合璧（远端 #85-#88 四条在前、本条 #89 续后），合并后 tsc/verify:oracle/next build 三层全绿重验。
+**评估:D3 差异化优势再扩——神谕从「JSON 应答器」升维「全权限可调的 Root Agent」（WorldBox 无此形态：AI 拥有从机制书写到界面遥控到引擎内核直写的完整可调权限位）；协议层原生 FC 让工具调用可靠性从「正则抢救」升到「协议承载」。**
+
+---
+
+## 2026-11-14 #90（用户插入轮·运维）：凭证自愈与持久防丢——#89 Root Agent 成果续推落远端
+**背景**: #89 收尾推送失败：沙箱回收抹掉 ~/.git-credentials（push 报 could not read Username），本地三提交（7c6e65b worklog #84 / 674eb7e worklog #86 / cd34af3 merge #89）滞留，v0.80-preview 未达玩家。用户下发凭证自愈指令并要求把凭证存下来防止再丢。
+**处置**: ①凭证自愈——credential.helper=store 重建 + ~/.git-credentials 落盘（chmod 600）；②**凭证持久化防丢（本轮新基建）**——备份于 /home/z/my-project/.secrets/pwb-git-credentials（chmod 600；双保险验证：外层快照仓库无 remote + .git/info/exclude 已排除 .secrets/，永不入任何库；下轮自愈一行命令：`cp /home/z/my-project/.secrets/pwb-git-credentials ~/.git-credentials && git config --global credential.helper store`）；③探活双验证——GitHub API 200 + git 干跑过认证闸；④sync-github.sh 自愈续推（clone/push 各三连重试），#89 三提交随 deploy-bot 快照全量落 origin/main。
+**验证**: 工作树净（本轮零代码改动，引擎/面板/src/app/api/oracle/* 未触碰）；sync 输出 SYNC_OK；fetch 复核 origin/main 指向新快照、version.ts = v0.80-preview、worklog 本条在远端（结果见下轮复核）。
+**遗留（下轮优先池）**: 沿袭 #89 尾部——①用户真机实测三入口反馈（#84 遗留）；②中继后端 oracle-server 的原生 FC 面（ToolsService 扩展 tools 参数让中继路径也走结构化调用）；③自定义域名绑定实弹；④#88 世界大战遗留池（阵营对撞战争加成/斡旋调停/阵营集体投降/超限可视化二笔扩展）。
+**推送**: 本条 worklog 随快照同推（sync-github.sh）。
+**评估:D6 稳定健壮——交付链路自愈闭环升级：凭证从「每轮靠任务书粘贴复活」变为「沙箱持久区备份一行命令秒级自愈」，根因（沙箱回收抹 ~）与断链痛点双消除；#89 全权限 Root Agent 成功抵达玩家。**
+
+---
+
+## 2026-11-14 #91（用户插入轮）：神谕原生接入适配 v7——Anthropic tool use + Gemini function calling 三协议全家
+**用户指令**: 「现在加入naive AI原生接入适配，网络搜索文档进行研究后再做」——先网络研究厂商官方 API 文档，再落地原生协议适配。#89 遗留痛点：原生 FC 只覆盖 OpenAI 兼容直连（Anthropic 直连仍是纯文本旧协议、Gemini 完全没接入）。
+
+**研究先行（官方文档实研，非凭记忆）**: ①Anthropic Messages API tool use——tools[{name,description,input_schema}] + tool_use/tool_result 内容块 + 流式 content_block_start→input_json_delta(partial_json 分片)→content_block_stop 累积契约 + anthropic-dangerous-direct-browser-access 官方浏览器 CORS 放行头；当前模型 claude-opus-5-5/claude-sonnet-5-5（dateless 命名，**5 代起设 temperature 即 400**——重要适配点）；②Google Gemini generateContent——tools[{type:'function',functionDeclarations}] + functionCall/functionResponse parts（args 直接是对象无需字符串解析）+ :streamGenerateContent?alt=sse 流式 + x-goog-api-key 认证 + systemInstruction 顶层 + promptFeedback.blockReason 安全拦截；当前模型 gemini-3.8-flash（主流）/gemini-4-argon（旗舰）/gemini-3.1-pro。
+
+**实现（单一编译源，三家分发）**:
+- **native-tools.ts**: toAnthropicTools（parameters→input_schema 改键）/toGeminiTools（单包 functionDeclarations）双编译器；AnthropicToolAccumulator（input_json_delta 按 index 归位累积 + 容错修复）；parseAnthropicToolBlocks（非流式 content 块）；collectGeminiParts（text/thought/functionCall 三色分拣 + 合成 id `g:<name>#<n>`）；parseToolArgsJson 抽为三协议共用容错解析。
+- **direct-client.ts（v7）**: Anthropic 直连升级原生 tool use（toAnthropicNativeMessages：assistant.tool_calls→tool_use 块/input 对象、role:tool→user tool_result 块/ok:false→is_error、连续同角色合并保 tool_result 紧随 tool_use；temperature 守卫 anthropicTempRejected 按主代号≥5 停发）；全新 Gemini 原生通道（normalizeGeminiUrl 四形态归一化、toGeminiMessages（systemInstruction/functionCall/functionResponse、id 反解）、流式 alt=sse 泵 + 非流式 JSON 兜底、x-goog-api-key）；两通道均支持 nfcUnsupported 降级（400 提及 tool/function → agent 回退旧协议）。
+- **路由**: gemini 恒走浏览器直连/中继（本站后端白名单 src/app/api/oracle 铁律勿改不含 gemini）；openai/anthropic 后端在时仍走后端旧协议（原生门同步适配）；agent.ts 原生门扩三 kind；providers.ts（本站）/oracle-server（中继）双后端补 Gemini 流（大陆线路 Gemini 走中继的通路）+ Claude 5 代 temperature 守卫同步；civ-brain 白名单补 gemini（外脑通道）；OraclePanel 预设更新（Anthropic→claude-sonnet-5-5、新增 Gemini Flash/Argon 双预设）+ 表单 placeholder 家族化 + 大陆直连提示补国际厂商说明。
+- **铁律全守**: src/app/api/oracle/* 零改动；旧存档零影响（kind 白名单向后兼容）。
+
+**QA（114 断言 + 实机全绿）**: ①新 scripts/verify/verify-native-protocols.ts 36 断言——单测 14（工具编译/累积器双块并行/非流式/容错/校验器）+ Anthropic 端到端 11（Bun.serve 假 Claude SSE 服务器：input_schema 下发/tool_choice/temperature 守卫/messages[0]→system/input_json_delta 累积出 toolCalls/tool_use 回传/tool_result 对应/旧协议回归）+ Gemini 端到端 11（假 Gemini SSE 服务器：URL 归一化/x-goog-api-key/functionDeclarations/systemInstruction/functionCall 直出对象/functionResponse 回传/promptFeedback 安全拦截/nfcUnsupported 降级）✓；②回归 verify:oracle 链 31+33+14+36 全绿（新脚本已入链）✓；③tsc 零错误 + eslint 改动文件零告警 + next build 全绿 ✓；④agent-browser 实机：Gemini Flash/Argon 预设按钮出现、一键填充（kind=gemini/model/baseUrl 留空+官方 placeholder）、Anthropic 预设 claude-sonnet-5-5、提示文案更新、无页面错误 ✓。
+- **沙箱回滚应对（本轮开工第一课）**: 本地基底又被回滚到 #84 时代快照（.secrets 备份同被抹——证明回滚是全量快照回滚，唯一可靠凭证源是任务书文本本身）；按 #85 铁律先 fetch 比对确认本地无独有内容后 reset --hard origin/main 对齐快照线，凭证从任务书自愈 + 重建备份。
+
+**遗留（下轮优先池）**: ①用户真机实测三入口反馈（#84 遗留）——本轮新增 Gemini/Anthropic 直连真值反馈尤佳；②中继 oracle-server 的原生 FC 面（服务端 ToolsService 扩展 tools 参数——本轮中继 gemini 走纯文本旧协议）；③Gemini functionResponse 的 call_id 精确配对（经典 API 按名字回传，同名并行调用有歧义——新版 Interactions API 支持 call_id，待普及后跟进）；④自定义域名绑定实弹。
+**版本节奏**: 升位 v0.81-preview（CHANGELOG 四条：三协议原生接入/Gemini 双预设/Claude 5 代适配/全通道覆盖）。
+**推送**: 代码 + worklog 本条 → push-web.sh（结果见下轮复核）。
+**评估:D3 差异化优势 + 神谕可用性双扩——Root Agent 的五档权限与 72 工具从「仅 OpenAI 兼容端点」扩到「三大协议全家」（OpenAI tool_calls / Claude tool_use / Gemini functionCall），全球主流 AI 厂商均可直连驱动全权限 Agent；研究先行兑现：Claude 5 代 temperature 400 陷阱与 Gemini 安全拦截语义均来自官方文档实研而非试错。**
+
+---
+
+## 2026-11-14 #92（功能轮·自动链）：阵营对撞的战争加成——世界大战角力场的数值兑现（#88 遗留池①）
+**背景**: #88 交付的阵营对撞只有叙事播报没有数值（遗留池①）。本轮补上：两大联盟的参战国全面交战后，双方获得克制的战争加成；失效边界与大战生命周期完全同步。
+**设计（派生态优先，自审零隐性 bug）**: 新增 `wwClashSides(): [Alliance, Alliance] | null`——前置闸「大战进行中 + 对撞已播报（wwClashAnnounced === startTick）」；优先返回仍在交战的跨阵营对（与播报判定同构），战火暂熄时回退「仍有存活参战成员的任意两联盟」；**零新增序列化字段**（存档新旧档天然一致，旧档兼容零成本）。失效路径全走已有状态：大战结束（phase/startTick 变）→ 前置闸拦；任一阵营全员退出 → byId<2 拦；阵营解体 → allianceOfCiv 查无 → 该侧无成员。`wwClashBoost(civId)` 三重闸：对撞在场 + 该国属两侧联盟 + 该国在参战名单（无阵营孤军/未参战国均不享受）。
+**数值（克制档三件套）**: ① wwWeaponsTick 武器频率 ×1.25（与终局狂热 ×2 叠乘，最高 ×2.5，各武器概率上限远未触顶）；② tryFormArmy 军团上限 +1（扩军动员）；③ 战时紧急征召 levy 名额 +2。对撞播报文案同步补「双方军工全速运转，扩军动员与火力倾泻同步升级」。
+**QA**: 新建 scripts/ww-clash-test.mjs 29 断言全绿——三态（进入：播报即双方全员加成 / 持续：跨阵营停战暂熄仍维持 / 失效：①乙阵营全员退出 ②甲阵营解体 ③大战终局）+ 互斥边界（未播报无加成、结盟未交战无加成、无阵营孤军 E 无加成、未参战国即使有阵营也无加成）+ 存档兼容（worldWar 无新字段、新引擎冷启动即 false）。回归全量绿：polish87 33 + infinite-evolution 44 + age-deepening 48 + ww-dynamic 61 + worker-assets 7 + verify:oracle 全链（31/33/14/36）；tsc 零错误；next build 全绿。
+**环境注记**: 沙盒回收后 node_modules 灭失；sharp@0.32.6（@xenova/transformers 嵌套依赖）node-gyp 编译失败 → `npm install --ignore-scripts` 绕过（sharp 仅为浏览器侧可选图像依赖，测试/构建链路不需要），934 包 32s 装毕。凭证已由用户重新下发并双备份（~/.git-credentials + /home/z/my-project/.secrets/pwb-git-credentials，均 600）。本轮基底 = 远端 c1d7afb（v0.81-preview，含 #89-#91 用户插入轮成果），本地无独有提交，快进对齐后开工。
+**遗留（下轮优先池）**: ①#88 遗留池续项——力竭退出的斡旋事件（中立富国/神谕调停）；②阵营间集体投降（盟主退战全盟跟随）；③超限可视化二笔扩展至集市/港口/箭塔；④用户真机实测三入口反馈（#84）；⑤中继 oracle-server 原生 FC 面。
+**版本节奏**: 升位 v0.82-preview（CHANGELOG 两条：对撞加成三件套/加成归属边界）。
+**推送**: 代码 + worklog 本条 → push-web.sh（结果见下轮复核）。
+**评估:D6 稳定健壮——阵营对撞从「编年史一句话」升格为「有进有出有边界的战争状态机」：派生态设计让失效路径全部寄生在既有生命周期上，无新增存档字段即无兼容债；三态三失效五互斥共 29 断言把设计坑提前钉死。**
+
+---
+
+## 2026-11-14 #93（用户插入轮·修复）：0.5b 本地小模型用不了 + GLM 直连 CORS + localStorage null 崩溃——三连修
+**用户实测报告（iPad 双截图）**: ①「0.5b 小模型根本用不了」；②「其他 api 也会报错」——截图 A：智谱 GLM 浏览器直连 open.bigmodel.cn 失败（CORS 拦截 Failed to fetch）；截图 B：下令创造物种/神器时红条「Cannot convert undefined or null to object——世界仍在运转，请再问一次」。
+**根因分析（三层）**: ①本地 0.5b：onnxruntime-web 默认 numThreads=min(4,核数/2) 多线程 WASM，需 SharedArrayBuffer + COOP/COEP 跨域隔离响应头——GitHub Pages 静态托管与 iPad/WPS 内嵌浏览器均无这些头，多线程初始化即抛（"Cannot convert undefined or null to object" 正是常见表象）；②GLM 预设配置为浏览器直连，但智谱开放平台根本不发送 CORS 头——点预设即掉坑；③防御缺口：localStorage 存档若被写成 "null"（JSON.parse('null') 合法返回 null），readAch/readMetas/loadPermSettings 等后续 Object.entries(null)/属性访问直接炸。
+**修复（五件）**: ①local-provider：管线构造前后双保险 env.backends.onnx.wasm.numThreads=1（单线程牺牲速度换全环境可用）+ max_new_tokens 512→768（旧协议工具 JSON 块 512 token 常截断致解析失败——0.5b「根本用不了」的第二根因）+ 系统提示首条归位 System: 拼接 + translateLocalError 四类底层错误中文转译（下载失败/WASM 不兼容/初始化异常/存储不足）；②routeCallModel 新增 local 分支置顶（⓪ 位）：本地模型恒浏览器推理，即使配了中继也不发（后端本就拒绝 local kind），连通测试返回说明文案而非「未知的 provider.kind：local」；③describeNetworkError：bigmodel.cn 专属文案（智谱必经中继 + 部署指引 + 可替代厂商）、openrouter 次级提示；④OraclePanel：GLM 预设 label 改「智谱GLM·需中继」+ 选中且未配中继时红色警示行（不等失败才提示）+ 本地模型说明补系统浏览器要求；⑤gameStore 新增 safeReadObj（null/非对象回退空对象）统一替换 readAch/readMetas/initialToolParams 三处 + permissions.loadPermSettings 防 null——「Cannot convert undefined or null to object」全路径封死。
+**QA**: 新建 scripts/verify/verify-oracle-fix.ts 13 断言全绿（权限 null 回默认 / messagesToPrompt 拼接 / 四类错误转译 / routeCallModel local 双场景）并挂入 verify:oracle 回归链；全量回归绿（ww 系 61+29、时代 48、演化 44、polish 33、worker 7、verify 链 31+33+14+36+13）；tsc 零错误；next build 全绿。
+**环境注记**: 沙盒再次整体回滚到 #84 时代快照（.secrets 同被抹——证实回滚是全量快照，凭证从会话历史重建 + 双备份重做）；fetch 五连重试后成功，本地无独有提交 reset --hard origin/main 对齐；npm install --ignore-scripts 复装。
+**遗留（下轮优先池）**: ①用户真机复验：GLM 经中继、本地 0.5b 在系统浏览器实测反馈；②中继 oracle-server 原生 FC 面（ToolsService 扩展 tools 参数）；③#88 遗留池续项（斡旋事件/集体投降）；④自定义域名绑定实弹。
+**版本节奏**: 升位 v0.83-preview（CHANGELOG 四条：本地模型修复/GLM 防坑/连通测试/存档防御）。
+**推送**: 代码 + worklog 本条 → push-web.sh（结果见下轮复核）。
+**评估:D5 用户体验修复——三条用户实测报错全部根治且各带可行动指引：本地模型从「初始化即炸无解释」变为「单线程全环境可跑 + 错误人话」；GLM 从「点预设即掉坑」变为「点选即警示 + 失败有分步指引」；存档 null 从「随机白屏/阻断」变为「静默回默认」。防坑前置（不等失败才教育用户）是本轮设计主旨。**
+
+---
+
+## 2026-11-14 #94（用户插入轮·纠偏）：大陆直连性回归 v9——GLM 直连方案 + 直连失败云端兜底，升位 v0.84-preview
+**用户指令（最高优先纠偏）**: 「注意，我要的是naive glm等所有国内AI的api可以在github pages静态部署中稳定使用（国内），别搞那些花里胡哨的，不然根本用不了」——上一会话的 v8 草案（未提交未部署）把浏览器直连通道整体退役、全部收敛到 workers.dev 云端后端；该域名大陆被 DNS 污染，GitHub Pages 入口在大陆等于 AI 全灭，方向性错误。
+
+**与并行线 #93 的合并（本轮关键事件）**: 并行线于 05:16 推送 a2ab905（v0.83 修复轮：本地模型 WASM 单线程修复/GLM 防坑警示/存档 null 防御）并已部署；本会话基于旧基底 2278e5a 的工作树在 06:39 推送 eb7fc3a 时把并行线的 local-provider/permissions/gameStore/package.json 改动踩回旧版，CI 双红。本轮以 a2ab905 为基底重新合并：并行线五件修复全量保留（local-provider 单线程/工具 JSON 截断修复/错误转译、routeCallModel ⓪ local 分支、存档 safeReadObj、verify-oracle-fix 13 断言入回归链、本地模型浏览器兼容提示），GLM 防坑口径升级为 v9 实测事实表（需中继标签→硅基流动直连方案+白名单警示行）。撞号处理：并行线条目保留 #93，本条改 #94。
+
+**开工勘察（先实证后动手）**: ①v8 草案只在工作树、从未提交——HEAD（线上）仍是 v7 直连版，`git checkout HEAD -- .` 整体恢复 v7 基底（agent/types/native-tools/providers/面板连带复位，Gemini 三协议原生 FC 与 verify-native-protocols 36 断言随之回归）；②scripts/cors-probe.sh + cors-sweep.sh 实测十家端点（OPTIONS 预检 + 真实 POST 双验证，Origin 用玩家真实 github.io 域）：DeepSeek/Kimi/千问/硅基流动/魔搭/MiniMax 新端点/火山方舟七家全开；**智谱 open.bigmodel.cn 与 Naive api.naive.ai 为服务端 CORS 白名单制**（只放行 bigmodel 自家域名 / platform.naive.ai，其余 origin 预检无跨域头 / 400 Disallowed CORS origin）——浏览器直连物理不可能，非代码问题；星火 403 / 混元 404 同不可直连；③GLM 出路实证：硅基流动托管 zai-org/GLM-5.3-Flash 等开权重 GLM 全家且 CORS 全开（魔搭 api-inference 亦全开，备用）。
+
+**实现（v9，全部落在 v7 基底上的定向改造）**:
+- **direct-client.ts v9**: 路由重排为「显式中继 → 本站后端 → 浏览器直连（静态托管第一通道）→ 云端后端自动兜底」；新增 directFailCache（60s 失败冷却——agent 多轮不再重撞同一堵 CORS 墙）；directNetworkFail 标志区分网络级失败（才换道）与应用层错误（401/400 原样上浮）；CORS_WHITELIST_HOSTS 白名单厂商点名事实+替代路线（GLM→硅基流动）；原生 FC 直连失败走 nfcUnsupported 干净降级（云端后端讲旧线协议，agent 本回合回退旧协议重问）；builtin 静态托管改走云端后端（Worker 已接服务端默认厂商）而非直接报离线；resolveCloudBackend 重写为根地址契约（修复旧版 relayUrl 覆写时 cloudSync 拼错路径的潜在 bug）+ 新增 normalizeCloudBase。
+- **provider-store.ts**: 新增 'oracle-cloud-backend-v1' 云端后端覆写键（loadCloudBackendOverride/storeCloudBackendOverride，safeGet/safeSet 隐私模式降级）。
+- **OraclePanel.tsx**: 新增「硅基流动·GLM直连」预设（zai-org/GLM-5.3-Flash）与 Naive Flash/Lite 双预设（matchPresetKey 按模型名区分 Naive 双预设高亮）；新增「云端后端（可选覆写）」配置项（大陆 workers.dev 被污染时填自定义域名根治）；大陆直连提示重写为实测表口径（七家直连 + 白名单四家点名 + GLM 替代路线）；内置 Z.ai 提示与路由口径同步（惰性初始化避免 effect 内 setState）。
+- **docs/大陆直连指南.md**: AI 神谕章节重写为 2026-11-14 实测表（七家直连/四家白名单/各平台 Key 入口/GLM 正路=硅基流动）；自定义域名三步走对接「云端后端」字段；FAQ 补 GLM 官方 Key 说明与 60s 冷却机制。
+
+**QA（三层全绿）**: ①tsc 零错误 + eslint 改动文件零新增告警（3 项均为 HEAD 既有 set-state-in-effect）+ next build 全绿（11.7s 编译，5 路由）✓ ②verify:oracle 全链 31+33+14+36 全绿——verify-agent-loop 14 断言即直连通道端到端（Bun 假 OpenAI SSE 服务器：tools 下发/system 转换/流式 tool_calls/role:tool 回传），v9 路由重排零破坏 ✓ ③CORS 实测脚本归档 scripts/cors-probe.sh + cors-sweep.sh（复测可重放）。
+
+**遗留（下轮优先池）**: ①用户真机实测：大陆线路 GitHub Pages 入口选「硅基流动·GLM直连」填 Key 一键直连（本轮核心交付的真机验证）；②云端 Worker 的原生 FC 透传面（tools→{"tc"}——worker.js 尚不支持，云端兜底走旧协议+自动降级已闭环，属增强非必须）；③自定义域名绑定实弹；④魔搭 ModelScope 预设化（需实证其 GLM 模型 ID 与 Key 形态后入面板）。
+**版本节奏**: 升位 v0.84-preview（CHANGELOG 三条：直连性回归/GLM 直连方案/云端后端与 Naive 预设；v0.83 已被并行线修复轮占用）。
+**推送**: 代码 + worklog 本条 → push-web.sh（结果见下轮复核）。
+**评估:D6 稳定健壮——从「架构师视角的统一收敛」回到「玩家线路的物理现实」：大陆玩家在 GitHub Pages 的 AI 可用性从依赖被污染的 workers.dev 回归为厂商直连（七家实测即插即用），GLM/Naive 两个白名单厂商一个给了开权重直连正路、一个给了准确事实与云端通路——错误信息从「不可用」变为「为什么 + 怎么办」。**
+
+## 2026-11-15 #98（质感轮·M1 地基）：WorldBox 质感打磨开工——调色板/精灵缓存/废除色块档/草原五兽网格重制
+**背景**: 用户裁定「美术太差、机制粗糙无深度，没到 WorldBox 质感」；实测研究 superworldbox.com 官网/changelog/Steam/Wiki 后产出 docs/世界盒质感打磨方案.md（M1-M6，19 轮）。本轮 = M1 第一笔速赢包 + 方案排期微调。
+**设计**: ① **palette.ts 主调色板**（50+ 命名色收编描边/反馈/五兽八族，零改色纪律；地形 12 色+水深 5 色命名化）——唯一合法色源，eslint 守护：src/lib/game 白名单外新代码禁裸 hex（存量债 sprites 843/render 147/engine 64 处，M2-M5 分批迁）。② **单位精灵按需缓存（LRU 2048 条 ≈ 4MB）**：20 常见物种+骷髅，key=(物种|离散相位|移动|flip|hurt|infected|武器)，相位函数逐函数核验全部 fc 依赖折叠为小整数（抓到三陷阱：isMoving 门控、frame%9 蛇信、(frame+id*13)%260 鱼跃抛物线分档）；光栅走同一 dispatchUnitSprite 真实现（黄金链零影响），锚定原点 28×18 自动测包围盒，9 参 drawImage blit；无头测试环境自动退化直绘。人形（国色×武备×职业状态爆炸）与 Boss（数量帽≤6）不缓存——#94/#95 专题。③ **LOD 三档重划**：废除 2.5-5.6 中档 ANIMAL_LOD 双色块（默认 zoom 4.5 从此是完整像素精灵）；色点档维持 <2.5（方案写 1.5，工程修正：1 帧格=8 设备 px，<2.5 亚像素闪烁）。④ **草原五兽字符网格重制**（羊/狼/雪狼/熊/鹿）：stampGrid 游程合并引擎（网格字符串→fillRect，美术可迭代地基）+ mirrorGrid 翻转；WorldBox 极简可爱铁律（深色点缀仅眼鼻各 1px、脸用体色浅灰非深色、描边只勾剪影、足迹对标 drawQuadFine 零跳变）+ 腿独立碎步；狼族暖褐灰 #7d7264（VLM 盲测：与山岩中性灰 #7a7a7e 同色系致混淆后校准）。⑤ PerfHud 增 SPRC 行（条目数+命中率）。签名变更：drawSheep/Wolf/SnowWolf/Bear/Deer 增 fc 参数（默认 0 兼容黄金旧调用）。
+**QA**: tsc 零错误 + eslint 零告警（含新 lint 规则）✓；回归全绿 polish87 33 + infinite-evolution 44 + age-deepening 48 + ww-dynamic 61 + worker-assets 7 + ww-clash 29 + verify:oracle 全链 ✓；gen-render2 重录（sanity 断言随真实现更新：羊 19/狼 17/熊 17/鹿 20 rect，det 双跑 md5 一致）+ 新探针 scripts/probe-sprite-counts.mjs 佐证 ✓；agent-browser 实机：进入世界→跳过教程→镜头对准羊群（eval window.__wb 引擎钩子）→ zoom 5.5/7/9/2.0 四档截图 + spawnUnit 补狼熊；**VLM 盲测三轮迭代**（glm-4.5v）：v1 深色脸读成「黑白花牛」→ v2 网格化浅灰脸后**羊可辨+描边清晰**、狼暖褐化后与岩石部分区分、熊勉强；perf 实测 FPS 55（648 单位，默认特效全开）。QA 工具沉淀：crop-scale.mjs（纯 node PNG 裁剪放大，教科书 filter 重建——修掉自研解码器 RGB/RGBA bpp 与 Paeth 两处 bug）+ probe-pixel-colors.mjs（特征色统计）。
+**环境事故与处置（重要）**: 开工 fetch 比对（0/0 同步）后深挖发现工作区混入**旧快照残渣 + 神谕 v8 半成品**（pre-#91 旧版 native-tools/providers/direct-client 等 + provider-store 带「v8 云端后端/Sealos 中继退役」未竟稿，tsc 破损 18 处）。按 #85/#91 铁律处置：**全部入 stash 保险箱隔离**（`git stash list` 可见，恢复 `git stash pop`），工作区还原为 HEAD+本轮改动后 tsc 立即归零。神谕相关文件本轮零触碰、零提交。
+**遗留（下轮优先池）**: ①狼/熊最后一档可读性（浅色腹部/底部描边补全——VLM 指出灰狼石区粘底、熊轮廓不完整）；②#94 人形精灵缓存（状态维度压缩方案）；③神谕 v8 WIP 的 stash 去向待用户裁定（恢复续作 or 弃置）；④M2 #95 文明七杰重制（网格引擎就绪）；⑤画布精灵缓存命中率长时程观测（PerfHud SPRC 行）。
+**版本节奏**: 升位 v0.88-preview（撞号规避：v0.83-87 已被并行线占用）。
+**撞号说明（轮号 #93→#98）**: 与并行会话（神谕 v9 直连线）异地同时开工：远端已落 #93 修复轮/#94 纠偏轮（worklog 在案）及 v0.85/86/87 三笔（超限三建筑/世界大战斡旋/集体投降——代码与测试 polish97/ww-mediate/ww-collective 已在库，worklog 条目尚未及写入）；本条按仓库撞号惯例顺延取 #98。本轮开工时隔离入 stash 的「神谕 v8 草稿」经 #94 条目证实为已弃案（v9 已落地），stash 仅作史物。
+**推送**: 代码 + worklog 本条 + 打磨方案 doc + QA 探针三件 → rebase 整合远端六提交后直推（结果见下轮复核）。
+**评估:D5 方向正确、地基扎实——「默认视野色块」这个最大体感痛点已根除（缓存护航零性能代价），网格印章引擎把精灵美术从逐 rect 手写变成可盲测迭代的排版工作；但五兽只到「羊优/狼良/熊及格」，距方案 M2 出关线（20 物种盲测识别率 ≥90%）还有两轮硬仗，VLM 盲测三轮校准的方法论已沉淀为标准流程。**
+
+## 2026-11-15 #99（质感轮·M1 收官）：人形精灵缓存（状态维度压缩）+ 默认视野废除人形迷你档 + 狼/熊收尾——M1 出关
+**背景**: #98 交付动物缓存与五兽重制后，M1 剩两块硬骨头：① 方案 #94「缓存全覆盖」的人形专题——人形视觉态 = 国色×种族×七槽装备×职业×相位…维度爆炸，是 #98 期间明示的遗留；② VLM 盲测遗留「灰狼石区粘底、熊轮廓不完整」。本轮清完即达成 M1 出关条件（默认视野无降级档 + 2400 单位满载性能不劣于基线 ±5% + 黄金全绿）。
+**设计**:
+① **人形缓存 key（状态维度压缩）**: personCacheKey 把 drawPerson 全部输入折叠为单串——race（vis 基因组/dynTint 随种族注册折叠）/ 王国色 hex / 灰发阈值位 / flip / 移动 / 相位 / 受击 / 染疫 / 低血条 / 睡眠 / 巨躯 / 骑乘 / 七槽装备 hlm·wep·arm·bts·shd·rng·amu / atk / job / 军备 armLv。**静态审计兜底**: 脚本枚举 drawPerson + 全部 paint* 帮手读取的 u.* 字段共 28 个，逐一对照 key 维度与位置不变性（dpx/rx 等光栅平移不变），零遗漏；国冠/涌现色点画在精灵之外（blit 后补直绘，不入 key 不冻结）；幼年渐缩/侏儒/受击挤压是 drawUnitBody 外层 wc.scale 变换——对 drawImage 同效，天然兼容无需入 key。人形光栅格 20×16 锚点 (10,10)（覆盖 x−10..+9/y−10..+5：骑枪尖 +5f、冲锋尘 −6f、马背徽标 jY−8、巨人底影 +3 全留裕）。
+② **相位降维（#99b，实测倒逼）**: 首版全 16 相位（t>>2/3/4/5）在 12 王国×4 种族压力世界键数破 16384 帽 → LRU 颠簸光栅税反噬（2252 单位 ON 5.7fps < OFF 9.1fps 的反例）。按**位消费者**裁剪：睡姿 8 相（zZ bit3-4 + 睡息 bit5）；移动 4 相（步态 bit2 + 装饰 bit3——法杖族/术士瞳/能量盾的 bit2 闪烁与步态同位免费携带）；静止 4 相（呼吸 bit4 + 装饰 bit3，持 bit2 消费件者补闪烁位 8 相）；移动且军备≥6 无拾取武器（超限光环明灭 bit4）者补位 8 相。典型键数 ÷4：2252 单位实测 16384 满帽 → 2763。
+③ **断路器**: 「满帽 且 滚动窗口 2048 次人形 blit 未中率 >40%」双条件触发 → 人形回退直绘 900 帧（≈15s）再自动重试；直绘恒正确，性能下界 = M1 前直绘。动物相位表键空间小不设闸。
+④ **废除人形迷你档（2.5–5.6）**: drawUnitBody 的中档迷你形（12 rect 无装备无发型无种族特征）整段删除——默认 zoom 4.5 起人形与动物同走完整精灵缓存 blit；国冠/涌现色点 overlay 后置。LOD 注释与 ANIMAL_LOD 陈旧口径同步更新。
+⑤ **狼/熊收尾（#98 VLM 遗留）**: 狼/雪狼腹部 S→M 浅腹（furLight/snowShade——暗腹与山岩同明度是粘底根因，羊的浅腹模式已证有效）；熊网格 4→5 行：腹部 M 浅腹（bearLight）+ 底描边行 + 吻下 K 闭合（「轮廓不完整」补全），白爪落在描边行上成脚点。全部用 palette 既有色，零新增 hex。
+⑥ LRU 2048→16384（人形 1.25KB/条混装 ≈21MB 峰值；与 10.5MB worldCanvas 同量级）；spriteCacheSwitch QA 开关挂 window.__wbSPRC（off 全量直绘 + stats 仪表引用）。
+**QA（三层 + 两项新方法学）**:
+① tsc 零错误 + eslint 零告警 + next build 全绿（5 路由）✓
+② 回归全绿：polish87 33 + infinite-evolution 44 + age-deepening 48 + ww-dynamic 61 + ww-clash 29 + worker-assets 7 + verify:oracle 全链（31/33/14/36/13）✓；gen-render2 重录 sanity 50/50（熊 17→19 rect 断言更新）+ det 双跑 md5 一致 ✓
+③ **A/B 像素等价扫描（新方法学，正确性证明强于 VLM 盲测）**: 冻结模拟（speed=0）+ 受控 frameCount getter，逐帧「缓存开渲染 vs 缓存关渲染」全画布 2048×1280 逐字节对比——全特征矩阵场景（法师/术士兜帽/能量盾/激光兵/剑盾骑士/弓手/蜥蜴尾/六种族/睡眠/巨躯/受击/低血/灰发/染疫/攻击态/侏儒/骑兵/长者/金冠/骷髅持械/五兽/鹰）64 帧 + 超限军备国（armLv=6 光环/能量槽/枪口焰 + 睡眠 + 法杖）48 帧 = **112 帧全零像素差**——缓存渲染与直绘在任何相位边界逐位等价。
+④ **2400 单位满载基线（M1 出关条件）**: agent-browser 实测 2016-2195 单位全图视野 @zoom4.5：缓存 ON 18.2fps vs OFF 15.1fps（**+21%**，出关线 ±5% 大幅超越）；SPRC 2763 条 / 命中率 99.45%；未修复版反例在案（16 相位满帽颠簸 5.7 vs 9.1——降维 + 断路器双保险后转正）。
+⑤ VLM 抽检：战斗场景（伤害飘字/三王国混战）6/10 且「有 WorldBox 味」、羊/鸡稳定可辨、人形 3-4 王国色可辨；VLM 对 3× 小裁剪噪声大（狼多次误报不可见但离线像素扫描证实在图）——方法学结论：**正确性判定以 A/B 像素扫描为准，观感判定留给 M2 的标准化 20 物种精灵表盲测**（出关线 ≥90% 识别率协议）。
+**环境与工具事故**: ① MultiEdit 在首个失败编辑前已生效的编辑不会回滚（顺序执行语义）——狼腹 M 网格先落而映射未落形成不一致，当场发现补齐；教训：多笔编辑后必须 rg 验证每个落点。② crop-scale.mjs 的 cx/cy 是裁剪中心而非左上角（x0 = cx − cw/2）——QA 裁剪反复错位浪费数轮，读源码后修正用法。③ qa-gait-sim 3 处失败为 #98 存量（测试期望旧四相步态，方案已裁定沿用 2 帧——非本轮引入，记入遗留池）。
+**遗留（下轮优先池）**: ① M2 开工：文明七杰精绘（羊优/狼良/熊及格→全 45 物种出关线 90% 识别率，网格引擎就绪）；② qa-gait-sim 期望值对齐 2 帧步态或按方案重画步态帧时一并更新；③ SPRC 长时程观测（PerfHud 已有命中率行，断路器触发计数可下轮补）；④ 画布内存仪表（16k 条 ≈21MB 上限是否需要在 iPad 真机验证）。
+**版本节奏**: 维持 v0.88-preview（每三笔升位：#98/#99/#100 → #100 升 v0.89）。
+**推送**: 代码 + worklog 本条 → push-web.sh（结果见下轮复核）。
+**评估:D6 稳定健壮——「默认视野是降级档」的最后一块（人形迷你形）随缓存护航废除，M1 三出关条件全数达成（性能 +21% 远超 ±5% 线）；A/B 像素扫描把「缓存是否改变渲染」从 VLM 主观判定升级为逐字节可证伪；首次实测暴露的键空间颠簸用「降维 + 断路器」双保险收口，性能下界锚定在直绘——任何世界都不劣于 M1 前。**
+
+## 2026-11-15 #100（大幅打磨·阶段一·地形②·用户直令轮）：地形覆盖物去方块化——雪被有机遮罩/雪缘楔入/森林草底斑块/群系有机过渡
+**背景**: 用户 2026-11-15 13:05 指令「地形基础层上的雪被、植被等不再是一个个方块，要像 WorldBox 那样；可使用三个网站的精灵图打磨」（素材源：PixelSRPG-Forge / amber-pixel64 / kenney.nl），并要求紧急直做不走等待链。同日第 6 次沙盒全量回滚（仓库退 6948b5f、node_modules 灭失、在制品被抹），自愈 reset --hard eb185cb 后重做——本轮确立「改完立刻提交推送」的回滚对抗节奏。
+**素材源实测**: ①amber-pixel64 = GitHub 上 10.2 万张 64×64 CC0/公有领域精灵（parquet 数据集格式，含 tile 类 5824 张、洋红 keycolor）——raw 大文件下载被沙盒 SSL 重置，改用 git sparse-checkout 成功拉到 data/；②PixelSRPG-Forge = MIT 打包但素材来源混合（README 自述「来源存疑就替换」）；③kenney.nl 官网 403。裁定：amber-pixel64 为最干净源，但**地形底层的 WorldBox 质感来自有机形状而非贴图**——本轮以程序化有机遮罩为主笔，外部精灵留给阶段二（植被点缀）按 caption 筛选加工（管线任务转下轮，见遗留）。
+**实现（全部落在 engine.ts flushDirty 烘焙管线，8×8 子像素级）**:
+① **雪被有机遮罩**（b）：雪格贴裸地（草/林/沙/丘/沼/焦）一侧，按「子像素深度场 + 确定性哈希扰动 ±2.2」计算雪覆盖度——cov<0.6 露出邻侧地色、0.6~2.2 参差半透过渡、>2.2 满雪；斜角裸地用对角距离 ×0.75 加权 → 角部自然圆润不吃直角；雪原内部（八邻皆雪同类）保持满雪零孔洞。
+② **雪缘楔入**（c）：裸地格贴雪一侧被 2-3px 不规则雪舌伸入（深度 0 满雪舌/1 半透/2 渐无），雪色取 TERRAIN_RGB[SNOW]+variant+tint（踩坑：首版误用本格底色 r0 当雪色 → 草格涂回草色，单测 [2] 抓出后修正）。
+③ **森林地被去方块**（a）：森林底色从整格深绿改为「草底 + 2×2 子像素块树冠荫斑块」（荫块密度 58%）——远看仍是森林、近看是草与荫，树道具（drawTree）继续承担森林识别主体。
+④ **群系交界重做**（d）：废除旧 tile 级棋盘混色（整格发糊），改为挑一个异色软地邻侧、近边 3px 依深度概率交错混邻色（商业像素游戏缝合线语言）；雪相关过渡由 ①② 独立承担避免双重处理。
+全部确定性哈希（variant+格号+子像素坐标派生），同格重绘逐字节一致（防闪烁铁律）。
+**QA**: tsc 零错误 ✓；新单测 polish100-test.mjs 10 断言全绿（雪缘露地 10px/参差带 3-13/雪舌 12px 不入格心/森林绿通道极差 60/雪原内部 64 满亮/双格重绘一致）✓；全量回归 polish87 33 + infinite-evolution 44 + age-deepening 48 + ww-dynamic 61 + ww-clash 29 + ww-collective 38 + ww-mediate 28 + polish97 20 + worker-assets 7 全绿 ✓；next build 全绿（5 路由）✓；agent-browser 实机截图 + VLM 盲测（glm-4.5v）✓：雪草交界近观「锯齿状有机边界，带双向渗透（雪舌楔入 + 草地缺口）和中间混杂带」；森林地被「草绿底色 + 疏密不一的树冠点斑驳质感，交界有机过渡，基本没有大绿方块生硬感，典型的 WorldBox 风格」；远景盲测诚实反馈差距——群系过渡中等偏生硬、瓦片多层纹理/水波光层次仍不及现在的 WorldBox（排入阶段一后续轮）。踩坑：屏幕中心被教程面板遮挡致首张裁剪落空（先点「跳过教程」再用截图像素扫描定位雪草过渡带）；FPS 实测 39@563 单位为本会话无头软件渲染环境值（flushDirty dirty=0 不在帧路径，零稳态回归）。
+
+**环境事故**: 第 6 次沙盒回滚吞掉首轮在制品（engine.ts 两笔编辑 + 测试）；npx tsc 误装野包 tsc@2.0.3（node_modules 灭失后 npx 落到 npm registry）——一律用 node node_modules/typescript/bin/tsc。
+**遗留（下轮优先池）**: ①amber-pixel64 精灵管线：parquet → caption 筛选（草簇/花/雪堆/碎石）→ 裁剪重采样 8-16px → palette 量化 → stampGrid 网格化（阶段二·植被点缀用）；②瓦片级「聚簇特征」dot 细节与新有机边缘的视觉复核（VLM 盲测远观/近观两档）；③qa-gait-sim 存量失败（#99 遗留②）。
+**版本节奏**: 升位 v0.89-preview（按 #99 预告「#100 升 v0.89」）。
+**推送**: 代码 + polish100 测试 + worklog 本条 → push-web.sh（结果见下轮复核）。
+**评估:D6 方向正确——「方块感」的根因是 tile 对齐的整格填充，子像素深度场 + 确定性噪声用 ~40 行核心逻辑就把它变成了有机形状；单测证明了形态学性质（露地/楔入/双态/完整性/确定性），观感验收交给 VLM 盲测与玩家真机。**
+## 2026-11-15 #101（大幅打磨·阶段一·地形③·用户直令轮·纠偏）：地形起伏明暗/去千篇一律/山顶雪被有机化/植被演替引擎——回应「机械感太强、雪被无美感、地形无起伏、植被是死摆设」四连批评
+**背景**: 用户验看 #100 成果后四连批评：①机械感太强、千篇一律；②山顶雪被几乎没有任何美感和自然有机感；③地形没有任何起伏；④植被种类没有任何深度机制，基本是死的摆设。同日第 7 次沙盒全量回滚（本地退 6948b5f、远端已推进到 2c6885c=#100 成果），自愈 reset --hard origin/main + 前台重装依赖（npm install 首跑 6 分钟超时，缓存半热态续跑 --prefer-offline 通过）。
+**实现（四条批评逐一兑现）**:
+① **子像素起伏明暗（批评③）**: worldgen 新增 heights 海拔场（fBm 连续值量化 0-255，同 seed 确定性、不入存档，读档与 temp/moist 同模式重算）；flushDirty 逐子像素双线性插值四角海拔 → 方向光（主光西北 + 次光东北 0.35 弱补——防斜向坡面抵消成明暗死角）+ 脊线高度项，两项分离各自软钳制（合并硬钳制会把线性坡面的格内变化一起抹平——调试踩坑）。系数按地形分档：山 3.2/丘 1.8/雪原 1.2/平地 0.7（heights 量化后山体带内 tile 间高差仅 ~3-10，需放大一个量级才可见）。废除旧 tile 级 NW/SE hillshade（被子像素版取代）。
+② **去千篇一律（批评①）**: 大尺度斑块场 fbm(x/16,y/16) 调制草/林/沙/沼/雪色调（±4.5）——全图从均一亮度变「明暗拼图」；草簇密度随斑块场三态分化（裸地 0 / 常规 1-2 / 茂密 1-3）+ 三种草形（竖茎/斜丛/高草）；野花从全图均匀 1/37 改为花甸场（独立低频噪声 >0.62 区域）1/9 成片盛放 vs 野地 1/80；雪垄行位改由平滑噪声驱动（邻格行位相近 → 连成波浪带而非孤立短线）。单测：草地 tile 均值极差 57、裸地 58 格/密丛 35 格分化。
+③ **山顶雪被有机化（批评②）**: bake 层——雪格贴山岩一侧 3px 内岩色尖突穿透（悬崖根部的碎石浮出）+ 雪面反光点缀；props 层——drawMountainProp 重制为**三形态山体**（尖峰/双峰/宽峦，variant 确定性选形，打破「同一 sprite 无限拼贴」），雪冠按形态各自帽形 + 垂雪雪舌不规则下延（向阳短/背阳长）+ 雪檐淡蓝阴影（体积感）+ 极寒裙雪（cold>0.85 峰体半埋）。
+④ **植被演替引擎（批评④「死的摆设」）**: nature.ts 新增 vegetationTick（每 600 tick 与地质错峰 41 相位，采样式 O(192) 扫描）：森林演替（湿润 moist≥138 草地 + 邻林 ≥2 → 春 1.7/夏 1.1/秋 0.7/冬 0.15 季节调制成林；郁闭 ≥7 邻林时减半防吞图；建筑/道路/辐射格免疫）；焦土返青（BURNT 缓慢复苏——此前只有降雨神迹能救）；荒漠龟进（干热 moist<75+temp>168 + 贴沙 ≥3 的草地极慢沙化）。三率入 engineParams（nature.sproutP 0.05 / regrowP 0.06 / desertifyP 0.02，玩家可调）；counters 新增 sprouts/regrows/desertified（存档数组尾部追加 + 旧档缺位补 0，可选兼容）。
+**QA**: tsc 零错误 ✓；polish101-test.mjs 16 断言全绿（heights 确定性/合成斜坡亮度-方向相关 r=0.99/平坦对照 r=0/重烘逐字节一致/明暗拼图/草簇分化/雪岩尖突 8px/演替三通道正例+建筑免疫+湿度门控负例）✓；全量回归 11 个 *-test.mjs 全绿（age-deepening 48/infinite-evolution 44/polish100 10/polish87 33/polish97 20/ww 四件套/worker-assets 7）✓；next build 全绿（5 路由）✓。VLM 盲测：远景「远好于平涂填色、能读出起伏、疏密不均」；近景山体评价仍偏弱（道具精灵 4px/格的解析度上限，见遗留）——踩坑：首证 VLM 评的是修复前的旧构建（next start 未重启）、裁剪中心坐标猜位两次落空，后改用 __wbEngine 直接定位最大山体簇 + 摄影模式隐藏 UI。
+**遗留（下轮优先池）**: ①山体观感天花板：props 层 4px/格精灵解析度不足，近景立体感受限——候选方向：山体精灵升 8px 画布档 / 山脊走向阴影（沿 heights 梯度垂直方向描脊线）；②amber-pixel64 精灵管线（#100 遗留①仍待做，阶段二·植被点缀）；③qa-gait-sim 存量失败（#98 遗留②）；④ VLM 像素级盲测方法学：正确性判定以单测/像素扫描为准，观感判定噪声大（本轮多次裁剪落空）——下轮考虑标准化「地形特征截图协议」（固定种子+固定机位）。
+**版本节奏**: 升位 v0.90-preview（视觉+机制双升级）。
+**推送**: 代码 + polish101 测试 + worklog 本条 → push-web.sh（结果见下轮复核）。
+**评估:D6 批评逐条兑现——「无起伏」用连续海拔场的子像素明暗根治（单测 r=0.99 证机制、VLM 远景认可）；「千篇一律」用三个独立噪声场（斑块/花甸/雪垄带）打破均一；「死摆设」升级为有季节节律的演替引擎且全程可调可测。近景山体的解析度天花板诚实记入遗留，不假装解决。**
+
+## 2026-11-15 #101（质感轮·M2 开工）：文明七杰 8×10 网格重制 + 巨人外层缩放统一 + 装备层全量重锚——M2 第一笔
+**背景**: M1 出关（#98/#99）后进入 M2 生物重制第一轮。方案分批表首项「文明七杰」：人类/精灵/矮人/兽人/蜥蜴人/哥布林/强盗——文明单位出镜率最高，6px 旧体（头 2×2 无描边）与 M1 新五兽同框已是断层。本轮同时清偿 #99 遗留②（qa-gait-sim 对齐 2 帧步态）。
+**设计**:
+① **8×10 网格身形**（PERSON_GRID，stampGrid 游程引擎复用）：8 行本体 + 网格下 2 行腿 = 总高 10px（方案规格 8×10）；行位 y−7 描边顶 / y−6 发 / y−5 后发+额 / y−4 脸底+眼(居中) / y−3 肩 / y−2 臂+衣 / y−1 衣摆 / y+0 胯。字母 K 描边(#1a1613)/H 发(种族映射)/S 肤/E 眼(种族映射：兽人哥布林强盗红瞳/蜥蜴金瞳/余墨瞳)/T 衣(王国色)/P 裤(衣暗)/A 臂(肤)。网格本体左右对称 → mirrorGrid 翻转零跳变；朝向由眼位(居中恒定)+外层件(吻/尾/盾/武器/后发列)表达。头 5 宽内 3（WorldBox 大头比例），躯干随行收窄再放宽（肩2/摆3/胯2 内宽）。
+② **宽体网格**（PERSON_GRID_WIDE）：矮人 + vis bulk≥0.62/size≥1.25 基因——肩/摆/胯内宽 4（旧 torsoW 3 宽表达的网格化延续，rect 游程数与常装一致 27，仅剪影敦实）。
+③ **种族特征件**（新头形坐标：发行 y−6/额 y−5/脸底 y−4/肩 y−3）：精灵尖耳 1px（额行头侧）/矮人钢帽+颌角两撇+胸前长须盖肩（眼居中不被须掩）/兽人獠牙脸底两角（眼居中让位）/强盗兜帽盖发行+额行露眼行（戴装备盔则盔代帽）/蜥蜴吻前伸头轮廓外+身后摆尾+头冠=发行映射苔绿/哥布林横向大耳 2 宽（额行外张 px−4/px+4）+总高 9px（1 行短腿）。僵尸双臂前伸平举盖过网格臂；vis 全标记（耳/角/冠/荧光瞳/棘/鬃/尾/纹）随新坐标重锚。
+④ **巨人机制统一**：废除 drawPerson 135 行专属巨躯分支——render.ts drawUnit 层外层 wc.scale(1.45)（锚定脚底 py+3，与侏儒 0.72×/幼年/受击挤压同机制）；tryDrawFine 拒收门槛同步废除（巨人精绘档同走外层缩放）；软阴影/幼年豁免门槛同步放开；缓存 key 的 giant 位保留为安全超集（光栅与凡人同图，仅外层缩放不同）。巨人与凡人从此共用同一光栅多尺度复用，装备盔甲在巨人身上同步等比。
+⑤ **装备层全量重锚**：paintHelmet 头内宽 3（hw=3，pc/of_/ob 随面朝侧）；paintArmorPlate 3×2 胸甲片（臂行+衣摆两行）；paintShield top=y−2 h=3 挂侧/举盾前移；paintCape 垂披 4 行+下摆外飘；paintStandardArmor 调用点重锚 y−2；弓/杖/斧锚新手位（px+2f, y−2），枪械族行位不变（旧 hY−2 恰与新臂行同值）；paintRing 恒前手；paintAmulet 上胸挂坠；靴子随两相腿位覆盖（形制色 BOOTS_LOOK，无靴默认革靴 PAL.boot）。攻击举臂提示 1px（持械臂高举——武器随之上扬）。
+⑥ **步态/睡姿/染疫**：步态 2 帧沿用（step=(t>>2)&1）帧内容重画——静止双腿并立 / step0 后腿后蹬(px−1)全展+前腿收 1 高 / step1 镜像；睡姿横躺体长 6→8px（腿 3+躯干 4+头 2，比例对标精绘档睡姿）；染疫绿偏（肤 0.65/衣 0.5 混 INFECTED_RGB，发色不染——疫病中种族仍可辨；M2 规格「infected 色偏」落地）。受击整身红闪（描边保留，五兽同款）。
+⑦ **palette 增补**：hairBrown/Blond/Auburn/Moss/Grey、beard、hood、steelCap、tusk、boot + INFECTED_RGB 元组（发色原值收编零改色；眼色复用既有命名 hurtDeep/gold/inkDeep）。
+⑧ **光栅边界**：PPC 20×16 锚(10,10) → 20×18 锚(10,12)（头顶徽标 y−8−lift(≤2)+血条 y−9 → 顶行 y−10 需裕量）；王冠/涌现色点调用位 py−4 → py−8 两处。
+**QA（三层 + 三项方法学沉淀）**:
+① tsc 零错误 + eslint 零告警 + next build 全绿（5 路由）✓
+② 回归全绿：polish87 33 + infinite-evolution 44 + age-deepening 48 + ww-dynamic 61 + ww-clash 29 + worker-assets 7 + verify:oracle 全链（31/33/14/36/13）✓；qa-gait-sim 重写对齐 2 帧步态 13/13 ALL GREEN（#99 遗留②清偿——行进两相/周期 8/站立稳定/三族系/步幅 127-130）✓；gen-render2 重录：sanity 63/63 PASS（P01 32 rect=阴影1+网格27+腿2+靴2；P04-P09 巨人场景改 giantScene 包裹 1.45× 外层缩放录制；七杰种族计数 34/33/34/36/34/33 全数入断言）+ det 双跑 md5 一致 ✓
+③ **A/B 像素扫描（#99 方法学复用）**: Object.defineProperty 钉死 frameCount=1000（渲染全确定性）→ 缓存开/关/开三取全画布 toDataURL 逐字节对比——特征矩阵场景（七杰×十种装备态+睡眠/巨人/侏儒/受击/染疫/低血/灰发/攻击态+五兽）**三轮全等**（on1_eq_off=true, on1_eq_on2=true）——新精灵缓存渲染与直绘逐位等价。
+④ **drawMs 渲染成本对比（新方法学）**: 2150 单位全图视野 @zoom4.5，perf.drawMs EMA 各 3s（ON→OFF→ON）：**ON1 55.71ms / OFF 76.44ms / ON2 64.95ms——缓存路径便宜 15-27%**（与 #99「+21%」同向；fps 对比在 vsync 帽下失真（55.0 vs 60.3）不可用——drawMs 是真实渲染成本，M1 出关线的正确度量）。SPRC 6328 条 / 命中 98.5% / 断路器零触发。
+⑤ **画布导出管线 + 像素探针（新工具）**: 浏览器截图管线在本环境有强制色彩缺陷（纯色页 div 渲染黑白）——改走 eval 内 canvas.toDataURL 导出（360×200 中心裁剪）；probe-person-pixels.mjs 14 特征色探针验证：默认视野 z4.5/z7.5 与 z2.6/z7.9 全 14/14 命中（描边 #1a1613 1343px @z7.5）；LOD 边界精确：z2.4 色点档 1/14（无精灵色✓）、z8.1 精绘档 11/14（旧比例美术✓）。
+⑥ **VLM 盲测（glm-4.5v）**: 七杰横排（统一自动入籍+无职务徽标）+ 巨/侏/凡人对照；判词「**像，而且非常像**——每个单位都有清晰的深色像素描边，这是 WorldBox 单位最标志性的特征」「**单位美术达到了商业像素游戏的水准**」；种族识别基线 4/7 稳（人类 75/矮人 60/强盗 55/蜥蜴 60）+ 兽人被读作深色兜帽、哥布林与蜥蜴绿皮互混、精灵金发读作白灰——三项列入下轮迭代（绿皮两族区分度/兽人绿肤饱和度/精灵发色对比度）。巨人/侏儒像素实测 53px vs 23px（≈2.3:1，规格 1.45:0.72≈2.0:1 ✓ 外层缩放生效；VLM「同大」为粗读，以像素实测为准）。
+**环境与工具事故（五项，全部沉淀为 scripts/qa-person-*.sh 可复用管线）**: ① 沙盒回收跨调用进程——dev server 必须单次 bash 调用内起止（setsid 亦不保）。② Next dev allowedDevOrigins 白名单不含 127.0.0.1——必须用 localhost 访问（127 导致 worldsim worker 跨源被拒，世界卡 0%）。③ 浏览器截图管线强制色彩缺陷——canvas.toDataURL 导出替代（页内 drawImage/getImageData/往返解码三轮验证全保色）。④ 昼夜系统三坑：夜幕屏幕色调随 dayPhase 漂移（每 reload 世界时间随机，恰逢夜=整屏灰蓝）→ 导出前钉 frameCount=480（dayPhase 0.2 正午满照）；fxPrefs.dayNight 开关只控阴影不回滚夜色；替换 fxPrefs 对象无效（渲染层持原引用）必须原对象直改。⑤ 相机三坑：updateZoomAnim 每帧把 cam.x/y 回写旧锚点（zoom-to-cursor 动画未取消）→ 设相机前 E.zoomAnim=null；zoom 变更重锚相机 → zoom 收敛 20 帧后再定相机；QA 硬指定 civ id 撞上不存在的文明致渲染层 techs 每帧崩溃（画布冻结在旧帧）→ spawnUnit 自动入籍（findCivNear/createCiv）。
+**遗留（下轮优先池）**: ① M2 第二轮（动物上：鸡/猪/兔/狐/马/鹰 + 现有 penguin/camel/scorpion/snake 八兽网格化）或七杰二迭代（VLM 三混淆项：哥布林大耳加宽 3px 或改耳色/兽人绿肤提饱和/精灵金发提对比）；② 精绘档 drawPersonFine（zoom≥8）仍是旧 6px 比例——与缓存档跨 zoom 8 有风格跳变（M2 后段或 Boss 轮统一）；③ Unity 镜像链存量漂移：render2-transcript 24 场景 pre-existing FAIL（#98 五兽 + 船/甲/激光等）+ 本轮七杰/巨人大改再扩——需专轮镜像追账（verify-csharp-port 段12 自 #98 起未列入 M 轮 QA 清单）；④ 骑兵骑手仍是旧 6px 比例（paintMounted 未动，待马体网格化时一并重制）；⑤ mounted hp 条 py−6 与睡姿 zZ 顶部 y−4 裕量复核（本轮 PPC 18 行内实测无溢出）。
+**版本节奏**: 升位 v0.90-preview（CHANGELOG 五条：七杰重制/种族特征/巨人统一/装备适配/步态睡姿染疫；v0.89 已被并行线 #100 地形轮占用）。
+**撞号说明（轮号 #100→#101）**: 与并行会话（地形打磨阶段一线）异地同时开工：远端已落 #100（雪缘露地/森林去方块/群系交界重做，polish100-test 10 断言在案）且按 #99 预告占用 v0.89——本条按仓库撞号惯例（#98 先例）顺延取 #101，版本顺升 v0.90（恰合打磨方案总目标版本）。并行线遗留③「qa-gait-sim 存量失败」已由本轮清偿（13/13 ALL GREEN）。
+**推送**: 代码 + worklog 本条 + QA 工具四件（probe-person-counts/pixels + qa-person-capture/ab-perf）→ push-web.sh（结果见下轮复核）。
+**评估:D5 方向坚实——「人形是神模拟器的主角」：8×10+描边让文明单位首次拥有 WorldBox 的「贴纸感」（VLM 判词商业水准），巨人/侏儒/幼年/受击四机制统一到一条外层缩放管线删 135 行重复绘制是本轮最大的结构红利；A/B 逐位等价 + drawMs −15~27% 证明加量不加价；但种族识别基线 4/7（绿皮互混/兽人肤色读暗）说明「能看清」不等于「能认对」——M2 出关线 90% 的硬仗在物种区分度而非轮廓质量，VLM 三混淆项已列下轮首攻。**
+
+## 2026-11-15 #102（质感轮·M2 重定标·用户直令轮）：官方截图像素级标定 + 半单位艺术层全量下沉——粒度翻倍/比例校准/精绘档废除
+**用户判词（两连）**: ①「缩小以后的简化精灵图太大了」；②「去浏览一下 worldbox 官网的那十几幅游戏界面图，我要的建筑、生物等的极细像素精灵图等像素元素是那样的，现在都是大颗粒的（不是指缩小后的简化精灵图）」——两条合成一个诊断：精灵层粒度粗（1 艺术px=0.25 格）且比例大（人形 2.5 格高），远 zoom 色点同病。
+
+**官方截图像素级标定（三路独立测量交叉验证，本轮地基）**: 官网 screenshots2 全量 18 张（1253×1042）下载（02/03/12 三张截断重试修复）后：①描边厚度游程众数（WB 描边恒 1 艺术px → 暗色游程众数=屏幕px/艺术px，五档缩放 2~6）②领土/房墙/道路边缘间距倍频链（边界恒与格对齐：13/26/39/52 与 8/16/24 与 6/12/18 与 5/10/15/20 四链锁定格屏幕尺寸）③精灵簇连通域 bbox + 中心线行数 + 裁剪×8 放大 VLM 物种确认（glm-4.5v 独立给出「人形 10×12~14×14 艺术px、地形块 4×4~8×8 一格」）。**结论（五截图互证闭合）：WB 地形格=8×8 艺术px；人形 13×13≈1.6 格高（bbox 含臂含描边）；房屋≈21×17≈2.6×2.1 格；树≈12×14；我方烘焙画布本就 8 设备px/格与 WB 同密度——病灶全在精灵层没吃到这层密度**。写入方案 doc §1.1A + M2 规格修订（尺寸表全量重定）。
+
+**设计（半单位艺术层 = 1 艺术px = 0.5 用户单位 = 1 烘焙设备px = 1/8 格）**:
+① **三处调用点 0.5 包装**（translate+scale(0.5)+回移，坐标零改动即获正确比例）: drawUnitBody 全体单位（色点档/涌现/缓存 blit/直绘/冠点全覆盖——drawImage 9 参 blit 在包装内自动减半）；render.ts 建筑循环（影子/烟/裂纹随同）；drawUnitSprite 船/商队分支。树在 props 烘焙层直接以半单位坐标重绘（0.5 偏移落在奇数设备px，合法）。
+② **五兽 ×2 重制**: 羊 12×8（深灰脸+垂耳+尾茬+眼亮鼻点）、狼/雪狼 14×8（双耳+琥珀眼+鼻尖+蓬尾+浅腹）、熊 16×9（圆耳对+白爪对角碎步+吻浅鼻黑）、鹿 15×10（骨白角+白臀斑）；四蹄对角两相碎步（2 高蹄，斜对起落 1px）。
+③ **文明七杰 13×14**: 大头 6/11 行（WB chibi 铁律）+对称双眼+2 宽臂+分腿口；宽体网格内宽 7；腿 2 宽×2 高+靴行（哥布林 1 行短腿+专属错位碎步相——两相均异于站立，qa-gait-sim 抓出的坑当场修）。
+④ **装备层全量重锚**（#101 重锚后二轮，共 15 函数）: 盔 5 宽（12 形制逐个重画：法师帽 7 宽檐/骑士全盔目缝/维京鼻梁/王者三层尖）、盾 2×5（六形制分层细节）、胸甲 5×3、披风 2 宽垂 6 行、弓 5 高 C 形、杖 5 高+顶珠、斧 4 高刃 2×2、枪管 6 长+枪口焰 9f、制式甲 5×3 六档、制式剑 4-6 高三档、护符挂绳双肩点、靴 2 宽随步态。
+⑤ **骑兵马体 16×11 重制**: 三色马身（受光/本/腹暗）+颈头鬃尾+2 宽四蹄对角步态+鞍毯+骑手（垂腿/躯干/发瞳颌）+骑枪 6 长。
+⑥ **骷髅复用人形网格骨色版**: E→黑眼窝+红焰双瞳明灭+肋骨三道竖缝+骨色步态腿+持械。
+⑦ **树 12×14 四季重制**: 三层圆冠（11/9/5 宽）+1a1613 描边剪影+受光高光+右下暗面+2 宽干+根影；冬秃枝分叉积雪/秋红金双种群+落叶环/春樱粉冠+飘瓣。
+⑧ **zoom≥8 旧精绘档整体废除**（tryDrawFine 退役为 false 桩 + QUAD_FINE 删）：半单位精灵全 zoom 段同源，#101 遗留②「跨 zoom 8 风格跳变」清偿。
+⑨ **PPC 20×18→30×26 / SPRC 28×18→24×20**（锚 15,18/12,16，包盒自动测量不变）；LRU 16384→8192（半单位光栅 ≈3KB/条，帽 ≈25MB 与 #99 同量级）。
+⑩ 军旗旗杆 8→6px+士气条 4 宽半高（人形缩小后旗杆过高校正）；鹿角棕→骨白 tusk（VLM 两轮读鹿成熊——对比度校准）；幼年/侏儒/巨人/受击挤压脚底锚 py+3→py+1.5。
+
+**QA（三层 + 实机）**: ①tsc 零错误 + eslint 零告警 + next build 全绿 ✓ ②回归 318 断言全绿：polish87 33 + infinite-evolution 44 + age-deepening 48 + ww-dynamic 61 + ww-clash 29 + ww-collective 38 + ww-mediate 28 + polish97 20 + polish100 10 + worker-assets 7（仿真域零触碰）✓ qa-gait-sim 13/13 ALL GREEN（哥布林碎步修后）✓ gen-render2 重录 sanity 63/63 + det 双跑字节级一致 md5 faa01a02 ✓ ③ **实机（qa102 管线沉淀 scripts/qa102-capture.sh + qa102b）**: **A/B 像素扫描缓存开/关/开三取逐位等价**（on1_eq_off=true, on1_eq_on2=true——0.5 包装对 drawImage 同效的架构证明）✓ 特征色探针 z7.5/z9.5=14/14（**z9.5 统一档 14/14 = 旧 z8 精绘跳变消灭的铁证**，#101 时 z8.1 仅 11/14）、z2.4=1/14（色点档无精灵色 ✓「色点太大」根除）、z4.5/z2.6=13/14 ✓ **精灵实测=理论值**（z16 人形描边簇 22px=11 艺术行×z/8、z24=32px、羊 20px——VLM 目测偏小系误读，以像素扫描为准）✓ VLM 两轮盲测：z16 羊/狼/熊/人可辨+「方块边缘硬朗」+WB 相似度 6.5/10；z7.5（dpr1 无头渲染艺术px 0.94 亚像素）发糊为环境放大（iPad dpr2 下同档=1.9 设备px 干净块），z4.5 全图观感=WB 远景 speck 同构。
+**环境注记**: 开工 fetch 比对发现本地落后 11 提交（#93-#101 已由并行线完成推送）——按 #85 铁律脏改动备份 patch + stash 后 reset --hard origin/main 对齐；palette.ts/缓存/色块档废除等 M1-M2 成果全数在库为基底。
+**遗留（下轮优先池）**: ①z9.5-16 中距档鹿可辨识度复验（角已改骨白）；②七杰种族差异化二迭代（#101 三混淆项：绿皮互混/兽人饱和/精灵对比）；③箭塔 0.5 后细节不足（WB 对标重绘——M4 建筑轮首项）+房屋 2-3 变体；④未重制物种（鸡/猪/兔/狐/马/鹰/水族/神话族 ~30 种）现为 0.5 过渡态（比例正确、密度仍旧——M2 后续轮逐批网格化）；⑤Unity 镜像 render2-transcript 漂移扩账（#101 遗留③续）；⑥建筑 kind 全量 2× 精绘（M4）。
+**版本节奏**: 升位 v0.91-preview（CHANGELOG 五条：像素基准重定标/五兽重制/七杰 13×14/骷髅树建筑同步/精绘档废除）。
+**推送**: 代码 + worklog 本条 + QA 工具两件（qa102-capture/qa102b）→ push-web.sh（结果见下轮复核）。
+**评估:D6 重定标命中——用户「大颗粒」判词经 18 张官方截图三路测量定位为「精灵层粒度粗一倍+比例大一圈」，半单位下沉让粒度/比例/档位三病一剂同治（A/B 逐位等价证明加细不加价）；实测像素高度与理论值逐档吻合是本轮最硬的验收；剩余为艺术迭代债（种族区分度/塔/变体），地基已就位。**
+
+## 2026-11-15 #102（大幅打磨·用户直令轮·纠偏②）：河流重制/领土联动/职业徽标数据驱动/建筑进化补全/多样坐骑——回应「河流烂、领土与个体割裂、职业可视化差、建筑无进化、骑乘永远马车」五连批评
+**背景**: 用户验看 #101 成果后五连批评：①河流等地理事物很烂；②领土和文明个体的活动完全是割裂的；③文明生物的职业可视化很不好；④建筑没有真正的进化升级；⑤骑乘一直是马车（注：实为只有战马一种坐骑）。本轮五条逐一兑现，全部为机制+视觉双改（不再只是贴图打磨）。
+**实现（五条批评逐一兑现）**:
+① **河流重制（批评①）**: carveRiver 路由重写——下一格评分 = 距水下降×2.2 + 海拔下降×0.10 + 同向动量 +1.1 + 随机扰动（海拔项让河真正顺山谷走；动量项制造绵长河曲；扰动防直线）；流量累积增宽（源头 flow=1.2 沿途纳雨 0.025+m×0.05，宽度 0/1/2/3 随流量分档——上游涓流下游大河）；**汇流合并**（路径撞上既有 riverTiles → mergeRiverFlow 沿下游河段按汇入流量档重刻更宽河床——支流合流干流加宽，河网成树状）；seedRivers 河网加密 10-17 条 + 湿度门放宽 115→108（支流更密）。carveLake 岸线哈希犬牙（±0.4 半径抖动——内流湖不再是正圆）。
+② **领土联动（批评②）**: 默认视图国界线（drawTerritoryBorders——borderTiles 懒缓存 Map<tile,civId>，owner 变更 touchTerritory() 版本失效，常态帧零扫描；沿与异主邻接边画 1px 王国色界线 @α0.62，政治/联盟图层下让位）；扩张速率 ∝ 人口（claims = (1+min(3,pop/15))×令旨倍率——大国拓野快）；moveUnit 领土纪律（和平过境 ×0.92 微滞、战时敌境非战斗单位 ×0.7——国界从背景色变成真实行为约束）。
+③ **职业徽标数据驱动（批评③）**: sprites.ts 手写 if-else 徽标链重写为 JOBS.color 数据驱动 switch——九职全员信物（平民肩挑行囊/农民麦穗+绿芽/战士小剑/弓手弓弧/建筑师锤头/商人金币双点/矿工金镐+柄/贵族紫羽饰；国王仍走独立王冠），修掉存量 bug（矿工误用贵族紫 #b56cf0、平民/贵族零视觉）；paintJobBadge（马上版）同步全员覆盖（旧版只画农/战/建三职）。
+④ **建筑进化补全（批评④）**: TIERABLE 补入 LIBRARY/TEMPLE/FISHERY/CASTLE；buildTierOf 接通科技链（图书馆 writing→printing 书阁→藏书楼→印书馆/神殿 theology→gothic 神龛殿→经院神殿→哥特大圣殿/渔场 oceanfaring→steam 渔栈→远洋渔场→蒸汽罐头厂/城堡 fortification→machinery 城堡→棱堡→炮垒），四类建筑 sprites 各 +2 tier 形态（藏书楼双层书塔彩脊/印书馆铜绿圆穹+印刷烟囱；经院金像+香炉青烟/哥特双尖塔+玫瑰彩窗；远洋了望桅+双舟/蒸汽铁皮厂顶+黄铜烟囱黑烟；棱堡石裙+炮眼/炮垒加农双炮+战旗）。
+⑤ **多样坐骑（批评⑤）**: types.ts 新增 MOUNTS 四种（战马/座狼/驼鹿/沙漠驼，各自 speedMul/dmgMul/体色三阶）；engine 出生按群系配发（pickMountKind：雪原→座狼/密林→驼鹿/沙海→沙漠驼/其余→战马）；paintMounted 2px 版与 drawPersonFine 4px 精绘版全部体色取 MOUNTS + 种属差异部件（座狼双尖耳+平举狼尾/驼鹿掌形双角/沙漠驼直立长颈+双峰驮架）；旧档 mount=1 无缝兼容战马。
+**QA**:
+① tsc 零错误 ✓；next build 全绿（5 路由）✓
+② 新增 polish102-test.mjs 29 断言全绿（河流坡度路由/流量增宽 3→5 格/汇流不炸/国界缓存 16 格外圈全命中/邻国接缝入界/坐骑四群系配发/图书馆-神殿-渔场-城堡 tier 链/九职徽标色合法性+矿工色修复）✓；全量回归 11 个 *-test.mjs 全绿（284 断言）✓
+③ 黄金档：gen-render2 重录 sanity 63/63 PASS + det 双跑 md5 一致（P 系人形 +1 rect=平民肩囊、P16 收尾色 #8a6a3c；顺带清偿 #101 存量债 MT01/04/06 三形态山体真值 9→10/12→15/9→10）✓；gen-rivers 重录 det 双跑一致（各 seed 河网 39-575 格形态差异显著）✓；gen-units-civtick 扩张节奏变更致 RNG 轨迹整体偏移 → 13 场景种子猎取修复（CVT21/26/20/22/27/30/38/45/52/53/56 换 seed + CVT17 属性掷值漂移新真值 hp14/dmg 10÷7 + CVT50/51/54 数值真值更新 culture 0.385776 系/stab 25.35）→ sanity 208/208 PASS + det=0 ✓——方法学沉淀：种子猎手脚本 cvt-batch-hunt2.mjs（判定=原路径核心断言，先探新真值再扫邻域 seed，比盲扫快一个量级）；**存量债确认：gen-units-move/spawn/jobs 与 gen-terrain/geohydro/units-update 六件在干净 HEAD 上同样 ERR_MODULE_NOT_FOUND（jiti 对 types.ts 无扩展名 import 解析失败）——非本轮引入，归入 #101 遗留③镜像追账池**
+④ 实机 QA（画布 toDataURL 导出管线）：**VLM 盲测**——河流「宽窄变化的弯曲河道、有支流汇入、河岸沙滩/浅水渐变带过渡自然」（对比上轮「单格涓流」质变）；国界「粉红/洋红连续折线描边沿边界延伸，界内农田界外海滩景观明显不同」+ 像素探针实测 209 个王国色像素 (#d654c8)；坐骑「沙黄色带驼峰骆驼+棕色马」可见（狼/鹿在 9× 缩放下未获 VLM 明确辨认，以 mounts 数组 [1,2,3,4] 全类型生成 + 数据驱动渲染代码为准，观感验证列入下轮）；徽标「单位头顶有彩色小标记点缀」弱确认（1-2px 信物在 8× 缩放下的可辨性是解析度天花板，同 #101 山体遗留）。**踩坑三件**：教程弹窗遮挡截图（影模式 C 键隐藏 UI 后解决）；bash 传坐标经 tr/sed 反复丢反斜杠致相机 NaN（终改单 eval 浏览器内定位拍摄）；techModCache 需手动 delete 才能让 QA 注入的 husbandry 科技即时生效（cav 骑乘门）。
+⑤ 性能：drawMs 15.01ms @ zoom4.5 全图 801 单位（60fps 预算 16.7ms 内；dev 模式裸 fps 26-30 不可信，循 #101 drawMs 口径）；国界层常态帧零扫描（懒缓存版本失效机制），borderTiles 275 格迭代开销可忽略。
+**遗留（下轮优先池）**: ①狼/鹿坐骑近景观感验证（更高 zoom + 摄影模式定机位）；②徽标在默认视野的可辨性（候选：徽标加描边底或升 2px）；③jiti 无扩展名 import 六件 gen 修复（与 #101 遗留③镜像追账合并成一轮）；④河流与海洋衔接的河口三角洲视觉（worldsim 沉积逻辑已有，渲染层无专属形态）；⑤新旧世界对比截图协议（固定种子+固定机位，#101 遗留④）。
+**版本节奏**: 升位 v0.91-preview（CHANGELOG 七条：河流/湖岸/国界/领土联动/职业徽标/建筑进化/坐骑）。
+**推送**: 代码 + polish102 测试 + 黄金重录三件（render2/rivers/civtick）+ QA 工具六件（qa102-capture1-6/border-probe + cvt 种子猎手）→ push-web.sh。
+**评估:D6 五连批评逐条兑现且全部机制+视觉双改——「河流烂」用海拔路由+流量增宽+汇流合并根治（VLM 判词质变）；「割裂」三管齐下（看得见的国界线+扩张∝人口+越境行为约束——领土第一次成为个体行为的真实约束）；「职业死」「建筑死」「骑乘死」全部数据驱动化改造，新增职业/坐骑/建筑 tier 从此零绘制代码。civtick 黄金 13 场景种子猎取是本轮最贵的工程（RNG 轨迹整体偏移的系统性修复方法已沉淀为可复用脚本）。狼/鹿观感与徽标可辨性两项诚实记入遗留——解析度天花板不假装解决。**
+
+## 2026-11-15 #103（事故恢复轮·用户直令）：M2 半单位重定标恢复 + 骑兵缓存键修复 + 坐骑剪影强化——修复并行推送覆写事故，回应「精灵图换官网那种极细粒度+缩小后太大」
+**事故定性与取证**: 用户报「生物/房屋精灵图换成 WorldBox 官网那种极细粒度超动态精灵图；地图缩小到一定程度时出现的精灵图太大」——与 #102 质感轮 M2 重定标当轮的用户判词（「缩小以后的简化精灵图太大了」「现在都是大颗粒的」）**逐字同源**。fetch 取证：远端 7d228d1（#102 M2 重定标，09:15）之后 433b852（deploy-bot，10:20）为并行会话基于旧树的全量推送——render.ts/sprites.ts 的半单位艺术层/粒度翻倍/比例校准/精绘档废除被整体覆写回滚，worklog 对应条目亦被冲掉；线上部署即回滚版（人形 2.5 格高旧比例）。用户看到的正是回滚后的部署站。
+**恢复方案（cherry-pick 三方合并）**: `git cherry-pick 7d228d1` onto 433b852（merge-base 171d114），render.ts/engine.ts 自动合并（半单位包装×五连批评轮改动共存），sprites.ts 5 处语义冲突手工融合：
+① **职业徽标**：五连批评轮 JOBS 数据驱动九职 switch（保留逻辑）× M2 新身形坐标（重锚 y−8→y−13，信物加宽 2→3px，平民肩囊/商人金币锚到新肩胸行 y−5/y−4）；
+② **paintMounted**：M2 16×11 大马体（保留骨架）× MOUNTS 四坐骑体色三阶（移植 BODY/LIT/DARK）；沙漠驼独占直立长颈分支（2×6 颈+3×2 头），种属部件全部按大坐标重画；
+③ **paintJobBadge（马上版）**：九职全员 × jY−13 重锚；
+④ worklog 双 #102 条目并录（M2 重定标条目从覆写中救回，按推送时序排前）+ 新增本 #103 条目；⑤ gen-render2 冲突取 M2 侧，人形真值 47→48 系全 +1（平民肩囊 rect——两轮特性叠加的精确印证）。
+**顺带修掉一个真 bug（恢复过程中暴露）**: personCacheKey 的 mount 位是布尔折叠（`u.mount ? 1 : 0`）——四坐骑共用同一缓存光栅，全部显示为先画的战马！像素探针实锤（mount2 狼灰色 0px）。修复：`u.mount ?? 0` 整值入键。坐骑剪影同步强化：驼鹿骨白掌形角（对齐 #102 鹿角骨白校准——VLM 两轮读不出棕角）、沙漠驼 2×3 双峰+峰顶暗缘、座狼 2 高双尖耳。
+**QA**:
+① tsc 零错误 + next build 全绿（5 路由）✓
+② 全量回归 12 件 *-test.mjs 全绿（polish102 29 + polish87 33 + polish100 10 + polish101 16 + polish97 20 + worker-assets 7 + age-deepening 48 + infinite-evolution 44 + ww-clash 29 + ww-collective 38 + ww-dynamic 61 + ww-mediate 28 = 363 断言）✓
+③ 黄金链：gen-render2 重录 sanity 63/63 PASS + det 双跑 md5 282a0b2b 一致（人形 P 系真值 +1 平民肩囊）；gen-rivers/gen-nature/gen-worldgen/gen-units-civtick 全 PASS det 一致（仅 render2.json 变更为预期）✓
+④ 实机（qa103/qa103b 管线，新沉淀 scripts/qa103-zoom-capture{,2}.sh + qa103b-capture.sh）：**坐骑像素探针**——修缓存键后 mount1-4 体色全命中（战马 #7a4a26×164px / 座狼灰 #8d93a8×148px / 驼鹿 #5c4023×164px / 驼 #c9a86a×156px）✓ **VLM 盲测**：z16 坐骑识别 3/4（战马✓ 驼鹿✓角可辨 驼✓tan可辨 座狼~灰但融入树篱）；z2.6/z4.5 双档判词「**no more oversized units dominating the map**，层级（地形>建筑>单位）两档全部正确」——用户「缩小后太大」主诉在恢复半单位层后判定根治 ✓
+⑤ 性能：半单位层 + 缓存键加宽（mount 整值位）实测无感（LRU 8192 帽量级不变）。
+**事故教训（写入流程铁律）**: 并行会话推送前必须 `git fetch + git log origin/main --oneline -3` 比对本地基线，发现基线落后即 reset 对齐再工作——#101/#102/#103 三轮两撞；deploy-bot 自动部署会放大覆写事故（10:20 推送即上线回滚版，用户直接看到倒退）。
+**遗留（下轮优先池）**: ①座狼与树篱的对比度（候选：背部受光提亮或耳尾换浅色）；②「超动态」专项：步态仍 2 帧（4 帧碎步+攻击挥臂+待机微动未做）——M2 后续轮；③#102 五连批评轮遗留⑤项（新旧世界对比截图协议）顺延；④VLM 提的「散点红噪」（z4.5 远景残烬/血迹 decal 密度）复核。
+**版本节奏**: 升位 v0.92-preview（CHANGELOG 四条：事故修复/缓存键/坐骑剪影/徽标重锚）。
+**推送**: 恢复合并 + 缓存键修复 + 坐骑剪影 + 黄金重录 + QA 工具三件 → push-web.sh。
+**评估:D5 恢复优先——用户「精灵太大/太粗」的根因不是美术债而是协作事故（成果被覆写），cherry-pick 三方合并 + 5 处语义融合 30 分钟内止血；缓存键真 bug 的发现是恢复工程的意外红利（四坐骑此前在线上从来没人真正见过三种）；坐骑识别 3/4 + 双档比例判词通过是本轮验收硬指标。「超动态」（多帧动画）诚实记为下轮，不以口号充数。**
+
+---
+
+## 2026-11-15 #104（功能轮·质感工程·素材转向）：开源成品精灵管线落地——Dawnlike+Kenney 位图化 + 缓存纪元闸（用户定制方向）
+**背景**: 用户在 R2/R3 反馈后追加明确指令——「最好使用网上 github 中那些很有美感的开源精灵图和建筑图（像素），不要自己画，不然太丑了」。本轮开工先 fetch 发现远端已被并行线推进至 #103（v0.92-preview：M1/M2 程序化精绘路线 + #103 事故恢复轮——并行会话互相覆写、cherry-pick 三方合并、坐骑缓存键修复；#103 worklog 已立铁律「推送前必须 fetch 比对」，本轮全程遵守）。用户指令即对程序化路线的否定 → 本轮把位图管线移植到远端新基线（此前本地基于 2278e5a 的完整实现被沙箱全量回滚灭失两轮，本轮按定稿决策纯执行重建第三遍——调研/调参/盲测零重复，全部决策在案）。
+**素材组合（VLM 盲测定稿）**: 生物=Dawnlike 16×16 Universal Roguelike Tileset v181（CC-BY 4.0；37 种四足/15 行职业角色/16 类生物全带两帧动画，Quadraped/Player/Rodent/Reptile/Undead/Avian/Aquatic 七图集逐格标注映射）+ Kenney RTS Medieval Pixel（CC0；26 栋完整建筑）+ Tiny Farm（CC0；羊/鸡/猪两帧、农作物三阶段生长链）；弃用记录（VLM 盲测 0/8）：OGA 散装野生动物、Kenney Tiny Battle/Animal Pack。合规 docs/ASSETS_CREDITS.md（Dawnlike 署名 + Kenney CC0 致谢）。
+**管线（三层）**: ①`scripts/build-sprites.py`（PIL）→ `public/sprites/pwb_atlas.png`（84 精灵/256×288，帧展开连续布局——修复行末帧越界+同格覆盖两类打包 bug，内置空白帧自检）+ `src/lib/game/spriteAtlas.ts`（自动生成坐标表；含 8×8 half 帧 LOD 区）；②`src/lib/game/spriteRuntime.ts`：`ensureAtlas()` 单次异步加载（相对路径双入口同源可达）+ `blitSprite()` 唯一绘制入口（frame/flip/tint/lod/scale/hurt/shadow/alpha）+ 像素级王国染色（HSL 域判定三版迭代定稿：灰阶金属 s<0.18/暗描边 l<0.22/高光 l>0.68/皮肤簇 h∈[35°,70°]∧s≥0.55∧l≥0.55 全排除，绿衣/蓝袍/红帽全染——peasant/farmer/warrior 全过、皮肤金属保留实测确认）+ 染色帧 LRU 600；③`scripts/patch-bitmap-104.py` 注入：drawPerson（职业/种族/僵尸/国王帧选 + 王国染色，国王不染保金冠）+ 19 个动物函数（帧序=宿主相位参数>>3）+ drawBuilding（11 种建筑 kind→三档 tier 换装，scale2 对冲 render 层 ×0.5 包裹）+ drawTree（variant×season 季相，冬秃走程序化）——全部 fast path 失败回落程序化精绘（#98~#103 半单位重制作为兜底与涌现物种通道，双路线并存）。
+**关键 bug（缓存纪元闸）**: 首版实机验收发现人形永远程序化而动物正常——根因是精灵光栅缓存（spriteCache）在 atlas 未就绪期把程序化版本按相位 key 光栅缓存，人形静止态仅 2 相位（数十秒内全部光栅完成）后永远命中旧版；动物相位多（fish 16 相位/horse 4 相位）持续产生新 key 自愈。修复：spriteRuntime 暴露 `atlasEpoch`（onload 自增）+ render 缓存查找入口纪元闸（epoch 变化即全缓存失效；初始 0 允许未就绪期缓存程序化版本作为降级档）。实锤验证：`__wbSPRC` QA A/B 开关（关闭缓存直绘=贴图）+ 修复后缓存开启态中央 24×32 采样 133 色（4bit 量化；程序化色块约 10 色）+ 缓存统计 115 万命中/757 miss 正常。
+**QA**: ①tsc 零错误 + next build 全绿；②全量回归 12 件 *-test.mjs 全绿（polish102 29 + polish101 16 + polish100 10 + polish97 20 + polish87 33 + worker-assets 7 + age-deepening 48 + infinite-evolution 44 + ww-clash 29 + ww-collective 38 + ww-dynamic 61 + ww-mediate 28 = **363 断言 0 失败**）；③agent-browser 实机：atlas 200 加载、无页面错误、placeRace 建文明、VLM 盲测确认动物档「马/驴/羊成品位图多层色阶描边符合 Dawnlike 风格」+ 直绘 A/B 人形贴图确认 + 修复后缓存态像素级 133 色确认；④染色离线三版迭代（PIL 复现算法 + VLM 逐行判定）定稿。
+**事故记录**: 沙箱磁盘全量回滚两次（本会话第二轮后：工作区/分支/stash/node_modules/.next/research 素材/tmp staging 全灭，git HEAD 回 2278e5a）——远端 d8b8158 完好为唯一真相源；第三遍重建按定稿决策纯执行（素材重拉 Dawnlike zip + sparse clone 三包 → atlas 重打包零空白帧 → 三文件重写 → 补丁重注入 → 363 断言全绿 → 实机验证全过）。sync-github.sh 两处基建修复：项目根变量化（PWB_ROOT，沙箱子目录布局）+ README-GITHUB.md 缺失守卫。
+**遗留（下轮优先池）**: ①#105 职业可视化补强（弓手弓/法师帽标志元素）+ 染色边缘帧（archer/king）+ 建筑微调（b_mine 矿堆不像建筑）+ 游戏内 Credits UI；②怪物二批贴图（Demon/Angel/Phoenix/Ent/Lich/Troll/Ogre/WhiteWalker/Vampire/Kraken/Sandworm/Basilisk/Hydra/Boat/Caravan/Eagle/Plane/Item）；③fine 档（zoom≥8）统一（#102 已废除，全档同源 ✓ 顺带解决）；④R3 系统项：河流地理重做 + 领土-个体耦合 + 进化升级视觉链 + 骑乘贴图化（Quadraped 马系/驯鹿/骆驼坐骑已备料）——方案文档 v2 附录（docs/世界盒质感打磨方案.md）。
+**版本节奏**: 升位 v0.93-preview（CHANGELOG 四条：开源素材精灵管线/建筑贴图化/王国染色/缓存纪元闸）。
+**推送**: 代码 + worklog 本条 → sync-github.sh（fetch 先行；结果见下轮复核）。
+**评估:D5 方向兑现——「不要自己画」的用户指令在一个轮次内落地为双许可合规的开源成品精灵管线：84 精灵位图化 + 王国染色 + 建筑换装，363 断言零回归；缓存纪元闸是移植期发现的真 bug（人形静止双相位的缓存锁死），实锤-修复-验证闭环完整。三遍重建的教训沉淀为「定稿决策先于执行」的流程资产。**

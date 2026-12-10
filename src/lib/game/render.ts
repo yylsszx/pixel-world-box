@@ -1,7 +1,9 @@
 // ============ WorldBox Replica — Rendering pipeline ============
 import type { Army, Effect, Unit } from './types';
+import { ITEM_DEFS } from './items';
 import { T, R, RACES } from './types';
-import { drawBuilding, drawDragon, drawFire, drawPerson, drawSheep, drawTornado, drawWolf, drawBear, drawDeer, drawPenguin, drawCamel, drawScorpion, drawSnake, drawSnowWolf, drawBoat, drawSkeleton, drawDemon, drawAngel, drawPhoenix, drawEnt, drawLich, drawHydra, drawMage, drawItem, drawTroll, drawOgre, drawWhiteWalker, drawVampire, drawKraken, drawSandworm, drawBasilisk, drawCaravan, drawEmergentCreature, drawEmergentMonster, drawPersonFine, drawQuadFine, drawChicken, drawPig, drawRabbit, drawFox, drawFish, drawCrab, drawTurtle, drawShark, drawHorse, drawEagle, drawPlane } from './sprites';
+import { ensureAtlas, atlasEpoch } from './spriteRuntime';
+import { drawBuilding, drawDragon, drawFire, drawPerson, drawSheep, drawTornado, drawWolf, drawBear, drawDeer, drawPenguin, drawCamel, drawScorpion, drawSnake, drawSnowWolf, drawBoat, drawSkeleton, drawDemon, drawAngel, drawPhoenix, drawEnt, drawLich, drawHydra, drawMage, drawItem, drawTroll, drawOgre, drawWhiteWalker, drawVampire, drawKraken, drawSandworm, drawBasilisk, drawCaravan, drawEmergentCreature, drawEmergentMonster, drawChicken, drawPig, drawRabbit, drawFox, drawFish, drawCrab, drawTurtle, drawShark, drawHorse, drawEagle, drawPlane } from './sprites';
 import { visCacheFor } from './emergence';
 import { BUILDING_DEFS, BUILD_KINDS } from './types';
 import { GameEngine } from './engine';
@@ -252,6 +254,31 @@ function drawRiverFlow(engine: GameEngine, wc: CanvasRenderingContext2D, x0: num
       }
     }
   }
+}
+
+/** #102 默认视图国界线：不切政治图层也能看见国家轮廓（领土与个体活动联动的第一步）
+ *  沿「与异主邻接」的边各画 1px 王国色界线；懒重建缓存确保常态帧零扫描成本 */
+function drawTerritoryBorders(engine: GameEngine, g: CanvasRenderingContext2D, x0: number, x1: number, y0: number, y1: number) {
+  if (engine.overlayMode === 'political' || engine.overlayMode === 'alliance') return;
+  engine.ensureBorders();
+  if (engine.borderTiles.size === 0) return;
+  const o = engine.owner;
+  g.globalAlpha = 0.62;
+  for (const [i, cid] of engine.borderTiles) {
+    const x = i % 256;
+    const y = (i / 256) | 0;
+    if (x < x0 - 1 || x > x1 + 1 || y < y0 - 1 || y > y1 + 1) continue;
+    const civ = engine.civs[cid];
+    if (!civ || !civ.alive) continue;
+    g.fillStyle = civ.colorHex;
+    const px = x * 2;
+    const py = y * 2;
+    if (x > 0 && o[i - 1] !== cid) g.fillRect(px, py, 1, 2);
+    if (x < 255 && o[i + 1] !== cid) g.fillRect(px + 1, py, 1, 2);
+    if (y > 0 && o[i - 256] !== cid) g.fillRect(px, py, 2, 1);
+    if (y < 159 && o[i + 256] !== cid) g.fillRect(px, py + 1, 2, 1);
+  }
+  g.globalAlpha = 1;
 }
 
 /** 环境氛围粒子：海岸浪花 · 极地飘雪 · 沙漠扬尘 · 岩浆气泡 · 深海微澜
@@ -1234,6 +1261,7 @@ function drawBolts(engine: GameEngine, wc: CanvasRenderingContext2D, x0: number,
 }
 
 export function render(engine: GameEngine, ctx: CanvasRenderingContext2D, cw: number, ch: number) {
+  ensureAtlas(); // #104 开源素材 atlas 单次异步加载（就绪前程序化精绘兜底）
   engine.flushDirty();
   engine.flushProps();
 
@@ -1311,7 +1339,8 @@ export function render(engine: GameEngine, ctx: CanvasRenderingContext2D, cw: nu
     (engine.fxPrefs.ambience && fxTier) ||
     (engine.fxPrefs.riverFlow && engine.riverTiles.size > 0 && fxTier) ||
     (engine.fxPrefs.dayNight && engine.laws.atmosphere && fxTier) ||
-    engine.wet.size > 0;
+    engine.wet.size > 0 ||
+    engine.borderTiles.size > 0; // #102 国界线（懒缓存，常态帧零扫描；静态结构不随速度档停绘）
   if (groundUsed) g.clearRect(0, 0, 512, 320);
   // 环境氛围粒子（浪花/飘雪/扬尘/岩浆气泡/深海微澜）【性能 v75：≥8× 停绘 —— 高速下内眼不可追】
   if (engine.fxPrefs.ambience && engine.speed < 8) {
@@ -1322,6 +1351,9 @@ export function render(engine: GameEngine, ctx: CanvasRenderingContext2D, cw: nu
   if (engine.fxPrefs.riverFlow && engine.riverTiles.size > 0 && engine.speed < 8) {
     drawRiverFlow(engine, g, x0, x1, y0, y1);
   }
+
+  // #102 默认视图国界线（王国色描边：领土存在感 → 个体活动与版图联动可感知）
+  drawTerritoryBorders(engine, g, x0, x1, y0, y1);
 
   // 云影（太阳方位驱动的地面暗斑：画在内容之下 —— 阴影落在地上而非物上）【性能 v75：≥8× 停绘】
   if (engine.fxPrefs.dayNight && engine.laws.atmosphere && engine.speed < 8) {
@@ -1353,6 +1385,14 @@ export function render(engine: GameEngine, ctx: CanvasRenderingContext2D, cw: nu
     if (b.x < x0 - 2 || b.x > x1 + 2 || b.y < y0 - 3 || b.y > y1 + 3) continue;
     const civ = engine.civs[b.civ];
     if (!civ || !civ.alive) continue;
+    // —— #102 半单位艺术层：建筑 ×0.5（比例对标 WB 房 21×17px ≈ 2.6×2.1 格）——
+    //    锚定格心 (b.x*4+2, b.y*4+2)，内部坐标零改动（影子/烟/裂纹随同缩放）
+    const bcx = b.x * 4 + 2;
+    const bcy = b.y * 4 + 2;
+    wc.save();
+    wc.translate(bcx, bcy);
+    wc.scale(0.5, 0.5);
+    wc.translate(-bcx, -bcy);
     // —— 建筑投影：太阳方位驱动（晨昏长影/正午短影 —— 村落有了体积感） ——
     if (sun) {
       const sox = Math.round(sun.sx * sun.len * 3);
@@ -1390,6 +1430,7 @@ export function render(engine: GameEngine, ctx: CanvasRenderingContext2D, cw: nu
         if (heavy) wc.fillRect(b.x * 4 + 6, b.y * 4 - 2, 2, 2);
       }
     }
+    wc.restore();
   }
 
   // —— 动态层 B（×2 精灵坐标系）：单位/特效/天气/光影 ——
@@ -2029,12 +2070,12 @@ function drawArmyBanner(engine: GameEngine, a: Army, wc: CanvasRenderingContext2
     wc.strokeRect(px - 3.5, py - 10.5, 8, 13);
   }
 
-  // 旗杆（深色 1px）
+  // 旗杆（深色 1px；#102 半单位后人形缩小 → 旗杆从 8px 收到 6px）
   wc.fillStyle = '#241c12';
-  wc.fillRect(px, py - 8, 1, 8);
+  wc.fillRect(px, py - 6, 1, 6);
   // 杆顶金珠
   wc.fillStyle = '#e8c14a';
-  wc.fillRect(px, py - 9, 1, 1);
+  wc.fillRect(px, py - 7, 1, 1);
 
   // 三角旗面：4 帧波形飘动（国色 2 列 + 旗尖列）
   const wave = Math.floor(fc / 7) % 4;
@@ -2043,22 +2084,22 @@ function drawArmyBanner(engine: GameEngine, a: Army, wc: CanvasRenderingContext2
   const wob1 = wave === 1 ? 1 : 0;
   const wob2 = wave === 2 ? 1 : wave === 3 ? 1 : 0;
   wc.fillStyle = flagCol;
-  wc.fillRect(px + 1, py - 8, 2, 3); // 旗面根部
-  wc.fillRect(px + 3, py - 8 + wob1, 1, 2); // 中段
+  wc.fillRect(px + 1, py - 6, 2, 3); // 旗面根部
+  wc.fillRect(px + 3, py - 6 + wob1, 1, 2); // 中段
   wc.fillStyle = tipCol;
-  wc.fillRect(px + 4, py - 8 + wob1 + wob2, 1, 1); // 旗尖
+  wc.fillRect(px + 4, py - 6 + wob1 + wob2, 1, 1); // 旗尖
   // 集结态：白旗尖闪烁（集结信号）
   if (a.state === 'rally' && fc % 16 < 8) {
     wc.fillStyle = '#ffffff';
-    wc.fillRect(px + 4, py - 9, 1, 1);
+    wc.fillRect(px + 4, py - 7, 1, 1);
   }
 
   // 士气条：旗下 3px 宽微型条（绿→黄→红）
   const m = Math.max(0, Math.min(1, a.morale / 100));
   wc.fillStyle = 'rgba(12,10,8,0.8)';
-  wc.fillRect(px - 1, py + 2, 5, 1);
+  wc.fillRect(px - 1, py + 1.5, 4, 0.5);
   wc.fillStyle = m > 0.5 ? '#5fc65b' : m > 0.3 ? '#ffd93d' : '#cf3f2e';
-  wc.fillRect(px - 1, py + 2, Math.max(1, Math.round(5 * m)), 1);
+  wc.fillRect(px - 1, py + 1.5, Math.max(1, Math.round(4 * m)), 0.5);
 
   // 指挥圈（高倍率下显示编队范围感）
   if (zoom >= 8) {
@@ -2073,10 +2114,17 @@ function drawArmyBanner(engine: GameEngine, a: Army, wc: CanvasRenderingContext2
 }
 
 function drawUnitSprite(engine: GameEngine, u: Unit, wc: CanvasRenderingContext2D) {
-  // 殖民船优先：航海中的单位画船而非本体
+  const px = u.dpx ?? (u.rx ?? u.x) * 2;
+  const py = u.dpy ?? (u.ry ?? u.y) * 2;
+  // 殖民船优先：航海中的单位画船而非本体（#102 半单位：船/货车同走 ×0.5 艺术层）
   if (u.boat) {
     const civ = u.civ >= 0 ? engine.civs[u.civ] : null;
+    wc.save();
+    wc.translate(px, py);
+    wc.scale(0.5, 0.5);
+    wc.translate(-px, -py);
     drawBoat(wc, u, civ && civ.alive ? civ.color : null, engine.frameCount, civ && civ.alive ? engine.navalTierOf(civ) : 0);
+    wc.restore();
     return;
   }
   const def = RACES[u.race];
@@ -2084,12 +2132,18 @@ function drawUnitSprite(engine: GameEngine, u: Unit, wc: CanvasRenderingContext2
   // 深度打磨：贸易商队 — 满载行商画驮马货车（王国尖旗 + 货物堆）
   if ((u.caravan ?? 0) > 0) {
     const civ = u.civ >= 0 ? engine.civs[u.civ] : null;
+    wc.save();
+    wc.translate(px, py);
+    wc.scale(0.5, 0.5);
+    wc.translate(-px, -py);
     drawCaravan(wc, u, civ && civ.alive ? civ.color : null, engine.frameCount);
+    wc.restore();
     return;
   }
   // —— 深度打磨：统一脚下软阴影（陆行单位半透明椭圆，水生/飞行除外） ——
   // 昼夜开启时升级为方向阴影：随太阳方位偏移拉伸（晨昏长影/正午短影/夜晚月影淡）
-  if (!def.aquatic && !def.flying && u.trait !== 'giant') {
+  // #100：巨人专属分支废除，软阴影门槛同步放开（巨人与凡人同走双影口径）
+  if (!def.aquatic && !def.flying) {
     const px = u.dpx ?? (u.rx ?? u.x) * 2;
     const py = u.dpy ?? (u.ry ?? u.y) * 2;
     if (engine.fxPrefs.dayNight) {
@@ -2098,12 +2152,12 @@ function drawUnitSprite(engine: GameEngine, u: Unit, wc: CanvasRenderingContext2
       const sox = Math.round(s.sx * s.len * 2);
       const soy = Math.round(s.sy * s.len);
       wc.fillStyle = sunUnitShadowStyle;
-      wc.fillRect(px - 1 + sox, py + 2 + soy, 3, 1);
+      wc.fillRect(px - 1.5 + sox, py + 1.5 + soy, 3, 0.5);
       // 晨昏长影：向影子方向再延一像素（拉出影长的层次）
-      if (s.len > 1.7) wc.fillRect(px - 1 + sox * 2, py + 2 + soy, 2, 1);
+      if (s.len > 1.7) wc.fillRect(px - 1.5 + sox * 2, py + 1.5 + soy, 2, 0.5);
     } else {
       wc.fillStyle = 'rgba(12,9,6,0.22)';
-      wc.fillRect(px - 1, py + 2, 3, 1);
+      wc.fillRect(px - 1.5, py + 1.5, 3, 0.5);
     }
   }
   // —— Task 48-B3：幼年体型 —— 新生儿/幼兽个头小，随年龄渐长到成体（锚定脚底）
@@ -2116,10 +2170,8 @@ function drawUnitSprite(engine: GameEngine, u: Unit, wc: CanvasRenderingContext2
       jk = 0.78 + (u.age / (def.maxAge * 0.14)) * 0.22;
     }
     if (jk < 0.995) {
-      const px = u.dpx ?? (u.rx ?? u.x) * 2;
-      const py = u.dpy ?? (u.ry ?? u.y) * 2;
       wc.save();
-      wc.translate(px, py + 3);
+      wc.translate(px, py + 1.5);
       wc.scale(jk, jk);
       wc.translate(-px, -(py + 3));
       drawUnitBody(engine, u, def, wc);
@@ -2129,11 +2181,21 @@ function drawUnitSprite(engine: GameEngine, u: Unit, wc: CanvasRenderingContext2
   }
   // —— 深度打磨：侏儒特质 — 身形整体缩小 28%（锚定脚底，步伐频率不变） ——
   if (u.trait === 'tiny' && !def.aquatic) {
-    const px = u.dpx ?? (u.rx ?? u.x) * 2;
-    const py = u.dpy ?? (u.ry ?? u.y) * 2;
     wc.save();
-    wc.translate(px, py + 3);
+    wc.translate(px, py + 1.5);
     wc.scale(0.72, 0.72);
+    wc.translate(-px, -(py + 3));
+    drawUnitBody(engine, u, def, wc);
+    wc.restore();
+    return;
+  }
+  // —— #100 巨型特质：整身 1.45× 放大（锚定脚底，与侏儒同机制）——
+  // 旧「巨人专属巨躯分支」（135 行 6px 比例重制体）废除：巨人与凡人共用 #100 新身形光栅，
+  // 缓存 key 的 giant 位保留为安全超集（光栅同图，仅外层缩放不同）；精绘档同步放行（tryDrawFine）。
+  if (u.trait === 'giant' && def.sprite === 'person' && !def.aquatic) {
+    wc.save();
+    wc.translate(px, py + 1.5);
+    wc.scale(1.45, 1.45);
     wc.translate(-px, -(py + 3));
     drawUnitBody(engine, u, def, wc);
     wc.restore();
@@ -2143,10 +2205,8 @@ function drawUnitSprite(engine: GameEngine, u: Unit, wc: CanvasRenderingContext2
   const hu = u.hurt;
   if (hu > 14 && !def.aquatic) {
     const k = (hu - 14) / 10; // 0..1 衰减曲线
-    const px = u.dpx ?? (u.rx ?? u.x) * 2;
-    const py = u.dpy ?? (u.ry ?? u.y) * 2;
     wc.save();
-    wc.translate(px, py + 3); // 锚定脚底
+    wc.translate(px, py + 1.5); // 锚定脚底
     wc.scale(1 + 0.22 * k, 1 - 0.26 * k);
     wc.translate(-px, -(py + 3));
     drawUnitBody(engine, u, def, wc);
@@ -2156,8 +2216,9 @@ function drawUnitSprite(engine: GameEngine, u: Unit, wc: CanvasRenderingContext2
   drawUnitBody(engine, u, def, wc);
 }
 
-/** 质感工程 v3（Task 49）：动物远距 LOD 色表 —— zoom < 5.6 时简绘
- *  （全图视图 600+ 单位的完整精灵 ~30 rect/只 → 简绘 ~1/10 成本；远距肉眼等价）
+/** 质感工程 v3（Task 49，#98 语义更新）：动物远距色点表 —— zoom < 2.5 色点档专用
+ *  （全图视图 600+ 单位的完整精灵 ~30 rect/只 → 色点 ~1/10 成本；远距肉眼等价；
+ *  2.5–8 已全量升级为缓存精灵 blit，本表仅剩色点档与未知精灵兜底两处消费）
  *  [body, dark, w, h]：主体系列色取自各族精灵本体，尺寸近似真实占地（512 空间） */
 const ANIMAL_LOD: Record<string, [string, string, number, number]> = {
   sheep: ['#d4dde4', '#575757', 3, 2],
@@ -2191,11 +2252,6 @@ const ANIMAL_LOD: Record<string, [string, string, number, number]> = {
   shark: ['#5a6a78', '#2e3a46', 4, 2],
 };
 
-/** P0-A：精绘四足档位表（zoom≥8 走 ×4 精细像素精灵 drawQuadFine） */
-const QUAD_FINE: Record<string, 'wolf' | 'snowwolf' | 'sheep' | 'bear' | 'deer'> = {
-  wolf: 'wolf', snowwolf: 'snowwolf', sheep: 'sheep', bear: 'bear', deer: 'deer',
-};
-
 /** P2：水生精灵水面门控（离水不画；crab 凭 beach 特质可上滩） */
 function onWaterTile(engine: GameEngine, u: Unit, beachOk: boolean): boolean {
   const t = engine.terrain[(u.y | 0) * 256 + (u.x | 0)];
@@ -2204,9 +2260,6 @@ function onWaterTile(engine: GameEngine, u: Unit, beachOk: boolean): boolean {
   return beachOk && t === T.SAND;
 }
 
-/** P0-A：精绘档分发（zoom≥8）：人形 → drawPersonFine / 四足 → drawQuadFine。
- *  ×4 精细像素 = 0.25 tile = 1 用户像素：层 B(2px/tile) 内 scale(0.5) 回到 4px/tile
- *  精细网格，脚底 (fx,fy) 锚定到插值位置（吸附 1 用户像素 → 设备像素恒整，零 AA 糊边） */
 // —— 时代深化（v0.76）：军备等级帧缓存 —— 每帧每文明至多算一次（制式武备视觉的渲染层底座）——
 let _armFrame = -1;
 const _armCache = new Map<number, number>();
@@ -2218,185 +2271,241 @@ function armLvOf(engine: GameEngine, civId: number): number {
   return lv;
 }
 
-function tryDrawFine(engine: GameEngine, u: Unit, def: (typeof RACES)[number], wc: CanvasRenderingContext2D, px: number, py: number, king: boolean): boolean {
-  const fx = Math.round(u.rx ?? u.x);
-  const fy = Math.round(u.ry ?? u.y) + 1;
-  const tx = Math.round(px * 2) - fx;
-  const ty = Math.round(py * 2) - fy;
-  if (def.sprite === 'person') {
-    if (u.trait === 'giant') return false; // 巨人走 ×2 专属巨躯
-    const civ = u.civ >= 0 ? engine.civs[u.civ] : null;
-    wc.save();
-    wc.scale(0.5, 0.5);
-    wc.translate(tx, ty);
-    drawPersonFine(wc, u, civ && civ.alive ? civ.color : null, engine.frameCount, king, armLvOf(engine, u.civ));
-    wc.restore();
-    return true;
-  }
-  const quad = QUAD_FINE[def.sprite];
-  if (quad && !def.vis) {
-    wc.save();
-    wc.scale(0.5, 0.5);
-    wc.translate(tx, ty);
-    drawQuadFine(wc, u, quad, engine.frameCount, king);
-    wc.restore();
-    return true;
-  }
+/** #102：zoom≥8 旧精绘档（drawPersonFine/drawQuadFine ×0.5 双密度旧比例）整体废除 ——
+ *  半单位网格精灵（1 艺术 px = 0.5 用户单位 = 1 烘焙设备 px）全 zoom 段同源，
+ *  跨 zoom 8 风格跳变消灭（#101 遗留②清偿）。drawUnitBody 不再分支，统一走缓存/直绘艺术层。 */
+function tryDrawFine(_engine: GameEngine, _u: Unit, _def: (typeof RACES)[number], _wc: CanvasRenderingContext2D, _px: number, _py: number, _king: boolean): boolean {
   return false;
 }
 
-/** 【渲染 v77】LOD 档位滞回：zoom 在 2.5/5.6/8 阈值边缘微抖时不再逐帧跳档
- *  （像素足印突变是症状⑥「大小变化」的成分）。升档阈值略高、降档略低，中间 0.3 死区粘滞。 */
-let lodTier = -1;
-const LOD_UP = [2.65, 5.75, 8.2, Infinity];
-const LOD_DOWN = [2.35, 5.45, 7.8];
-function lodTierOf(zoom: number): number {
-  if (lodTier < 0) { lodTier = zoom >= 8 ? 3 : zoom >= 5.6 ? 2 : zoom >= 2.5 ? 1 : 0; return lodTier; }
-  if (zoom >= LOD_UP[lodTier]) lodTier = Math.min(3, lodTier + 1);
-  else if (lodTier > 0 && zoom < LOD_DOWN[lodTier - 1]) lodTier--;
-  return lodTier;
+// ==================================================================================
+// —— 质感地基 #93 动物 + #99 人形：单位精灵按需缓存（LRU）—— docs/世界盒质感打磨方案.md M1 ——
+// 精灵视觉状态 = 有界小集合（动物：物种/相位/移动/朝向/受击/染疫/武器；人形：见 personCacheKey 维度核验）。
+// 首次出现把 draw* 光栅到小离屏 canvas（锚定原点、自动测包），此后每帧 1 次 drawImage
+// 替代 20-50 次 fillRect —— 这是「废除默认视野降级档」的性能前提（#98 动物双色块档 / #99 人形迷你档）。
+// Boss 巨兽（数量上帽 ≤6，直绘更省）与涌现非人形物种（visCacheFor 程序化生物）不入缓存。
+// 黄金链零影响：光栅走的就是同一 dispatchUnitSprite 真实现；无头测试环境自动退化为直绘。
+// ==================================================================================
+
+/** 可缓存物种：常见野生动物 + 骷髅（亡灵潮可达数百）。Boss/罕见怪直绘不缓存。 */
+const SPRITE_CACHEABLE: ReadonlySet<string> = new Set([
+  'sheep', 'wolf', 'snowwolf', 'bear', 'deer', 'penguin', 'camel', 'scorpion', 'snake',
+  'chicken', 'pig', 'rabbit', 'fox', 'fish', 'crab', 'turtle', 'shark', 'horse', 'eagle',
+  'skeleton',
+]);
+
+/** 各物种离散视觉相位提取器（逐函数核验自 sprites.ts 的全部 fc 依赖，折叠为小整数）：
+ *  同 key ⇒ 像素级同图；移动门控（isMoving ? 相位 : 0）由 key 的 mv 位兜底。
+ *  新增物种接入缓存时必须在此登记相位函数，否则缓存会冻结动画（未登记物种不缓存，安全回退直绘）。 */
+const SPRITE_PHASE: Record<string, (fc: number, u: Unit) => number> = {
+  sheep: (fc) => (fc >> 3) & 1,
+  wolf: (fc) => (fc >> 3) & 1,
+  snowwolf: (fc) => (fc >> 3) & 1,
+  bear: (fc) => (fc >> 3) & 1,
+  deer: (fc) => (fc >> 3) & 1,
+  penguin: (fc) => Math.floor(fc / 6) & 1,
+  camel: (fc) => Math.floor(fc / 8) & 1,
+  scorpion: (fc) => Math.floor(fc / 4) & 1,
+  snake: (fc) => (Math.floor(fc / 5) % 4) | (fc % 9 < 3 ? 4 : 0), // 蛇信 1/3 时段
+  chicken: (fc, u) => ((fc >> 3) & 1) | ((((fc >> 4) + u.id) % 7 === 0) ? 2 : 0), // 周期啄食
+  pig: (fc) => (fc >> 3) & 1,
+  rabbit: (fc) => (fc >> 3) & 1,
+  fox: (fc) => ((fc >> 3) & 1) | ((fc >> 4) & 1 ? 2 : 0), // 尾摆
+  fish: (fc, u) => {
+    const jp = (fc + u.id * 13) % 260;
+    return jp < 10 ? 16 | (Math.round(Math.sin((jp / 10) * Math.PI) * 3) << 1) : (fc >> 3) & 1; // 跃身抛物线分档
+  },
+  crab: (fc) => ((fc >> 3) & 1) | ((fc >> 4) & 1 ? 2 : 0), // 开合钳
+  turtle: (fc) => ((fc >> 4) & 1) | (((fc >> 5) & 3) !== 3 ? 2 : 0), // 偶发缩头
+  shark: (fc) => (fc >> 3) & 1,
+  horse: (fc) => ((fc >> 2) & 1) | (((fc >> 3) & 1) << 1), // 步态 + 尾摆
+  eagle: (fc) => ((fc >> 3) & 1) | (((fc >> 6) & 3) === 0 ? 2 : 0), // 扇翅 + 周期滑翔
+  skeleton: (fc) => ((fc >> 2) & 1) | (fc % 14 < 7 ? 2 : 0), // 步态 + 眼火闪烁
+};
+
+/** 光栅画布（精灵格·动物，#102 半单位艺术 px）：24 宽 × 20 高，锚点 (12,16) —— 覆盖 x−12..+11、y−16..+3
+ *  （熊 16 宽 + 尾/鹿角外扩；五兽重制后最大网格 16×9 + 腿 2 行 + 耳/角） */
+const SPRC_W = 24, SPRC_H = 20, SPRC_AX = 12, SPRC_AY = 16;
+/** 光栅画布（精灵格·人形 #102 半单位）：30 宽 × 26 高，锚点 (15,18) —— 覆盖 x−15..+14、y−18..+7。
+ *  新身形总高 14 艺术 px（头顶描边 y−12）+ 职业徽标 y−13−lift(≤3) + 血条 y−15 → 顶行 y−16 需裕量；
+ *  骑枪尖 +9f、冲锋扬尘 −10f、马背骑手头顶 y−14、盾 −6/+5、披风 −7 均留裕量。 */
+const PPC_W = 30, PPC_H = 26, PPC_AX = 15, PPC_AY = 18;
+const SPRITE_CACHE_MAX = 8192; // LRU 上限（#102：半单位光栅 30×26 ≈ 3.1KB/条，8192 帽 ≈ 25MB 与 #99 同量级；
+//  更极端的多样性世界由 personGate 断路器兜底回退直绘，性能下界 = M1 前直绘）
+
+interface SpriteRaster {
+  cv: HTMLCanvasElement;
+  ax: number; ay: number; // 光栅锚点（人形/动物双格各异，blit 偏移用）
+  sx: number; sy: number; sw: number; sh: number; // 实占包围盒（含半透明阴影，blit 源窗口）
 }
 
-/** 单位本体分发（LOD 四档：zoom<2.5 色点 / 2.5–5.6 中档迷你形态 / 5.6–8 全精灵 / ≥8 ×4 精绘） */
-function drawUnitBody(engine: GameEngine, u: Unit, def: (typeof RACES)[number], wc: CanvasRenderingContext2D) {
-  const zoom = engine.cam.zoom;
-  const tier = lodTierOf(zoom);
-  const fc = engine.frameCount;
-  const px = u.dpx ?? (u.rx ?? u.x) * 2;
+const spriteCache = new Map<string, SpriteRaster>();
+let spriteCacheEpochGate = 0; // #104 atlas 纪元闸（初始 0：atlas 未就绪期允许缓存程序化版本作为降级档）
+
+/** 缓存仪表（PerfHud 直读）：条目数 / 命中 / 未命中 */
+export const spriteCacheStats = { entries: 0, hits: 0, misses: 0 };
+
+/** QA A/B 开关（2400 单位满载基线对照）：window.__wbSPRC.off = true 时全量直绘；stats 挂仪表引用 */
+export const spriteCacheSwitch = { off: false, stats: null as typeof spriteCacheStats | null };
+if (typeof window !== 'undefined') {
+  spriteCacheSwitch.stats = spriteCacheStats;
+  (window as unknown as { __wbSPRC?: typeof spriteCacheSwitch }).__wbSPRC = spriteCacheSwitch;
+}
+
+/** 人形缓存断路器（#99b）：极端多样世界（异色×异装×相位组合键数超帽）防 LRU 颠簸 ——
+ *  「满帽 且 滚动窗口未中率 >40%」双条件触发后，人形回退直绘 900 帧（≈15s）再自动重试；
+ *  直绘恒正确，最坏代价 = 一次 key 构建字符串（2252 单位实测 <0.5ms/帧）。 */
+const personCacheGate = { miss: 0, tot: 0, offUntil: -1 };
+
+/** 人形缓存 key（#99 状态维度压缩）：drawPerson 全部输入 → 单串折叠。
+ *  维度核验（逐分支逐 paint* 枚举）：race（vis 基因组/dynTint 均随种族注册折叠）/ 王国色 hex /
+ *  灰发阈值位 / flip / 移动 / 16 相位（t>>2 步态·术士瞳 / t>>3 尾摆·能量槽·星闪·流光·zZ /
+ *  t>>4 呼吸·超限光环 / t>>5 睡息；zp=(t>>3)&3 与睡眠呼吸 (t>>5) 均被覆盖）/ 受击 / 染疫 /
+ *  低血条 / 睡眠 / 巨躯 / 骑乘 / 七槽装备 hlm·wep·arm·bts·shd·rng·amu / atk / job / 军备 armLv。
+ *  国冠与涌现色点画在精灵之外（blit 后补）不入 key；幼年/侏儒/受击挤压缩放在 drawUnitBody
+ *  外层 wc.scale 变换 —— 对 drawImage 同效，无需入 key；僵尸灰发守卫在 drawPerson 内
+ *  （race 折叠已隔离，key 超集仅多占条目不出错）。 */
+/** 人形相位提取（#99b 降维）：全 16 相位在 96 种族×王国组合下键数破帽（2252 单位实测
+ *  16384 满帽）—— 按位消费者裁剪维度：
+ *  · 睡姿 8 相 = zZ（bit3-4）+ 睡息（bit5）；
+ *  · 移动 4 相 = 步态（bit2）+ 装饰位（bit3：尾摆/能量槽/星闪/流光/戒闪/符闪/披风/帽冠辉）；
+ *    —— 法杖族/术士瞳/能量盾的 bit2 闪烁与步态同位，随步态位免费携带；
+ *  · 静止 4 相 = 呼吸（bit4）+ 装饰位（bit3）；持 bit2 消费件（法杖/术士兜帽/能量盾）者
+ *    补闪烁位 → 8 相；
+ *  · 移动且军备 ≥6 无拾取武器（超限战士光环明灭 bit4）者补 bit4 → 8 相。
+ *  典型世界键数 ≈ 1/4（96 组合 × 16 微态），2252 单位实测 16k 满帽 → ~4k。 */
+function personPhaseBits(fc: number, u: Unit, moving: boolean, armLv: number): number {
+  if (u.sleep) return ((fc >> 3) & 3) | (((fc >> 5) & 1) << 2);
+  const p = ((fc >> 3) & 1) | (((fc >> 2) & 1) << 1); // 装饰位 + 步态/闪烁位
+  if (moving) {
+    if (armLv >= 6 && !u.wep) return p | (((fc >> 4) & 1) << 2); // 超限光环明灭
+    return p;
+  }
+  const blink2 = u.arm === 'energy_shield' || u.hlm === 'warlock_hood' || ITEM_DEFS[u.wep ?? '']?.art === 'staff';
+  return blink2 ? (p | (((fc >> 4) & 1) << 2)) : ((((fc >> 3) & 1) | (((fc >> 4) & 1) << 2)));
+}
+
+function personCacheKey(engine: GameEngine, u: Unit, fc: number): string {
+  const civ = u.civ >= 0 ? engine.civs[u.civ] : null;
+  const civKey = civ && civ.alive ? civ.colorHex : '-';
+  const grey = u.age > u.maxAge * 0.78 ? 1 : 0;
+  const moving = u.lx !== undefined && (u.lx !== u.x || u.ly !== u.y) ? 1 : 0;
+  const armLv = armLvOf(engine, u.civ);
+  const phase = personPhaseBits(fc, u, moving === 1, armLv);
+  return 'P|' + u.race + '|' + civKey + '|' + grey + moving + (u.flip ? 1 : 0)
+    + (u.hurt > 0 ? 1 : 0) + (u.infected ? 1 : 0) + (u.hp < u.maxHp * 0.4 ? 1 : 0)
+    + (u.sleep ? 1 : 0) + (u.trait === 'giant' ? 1 : 0) + (u.mount ?? 0) + ((u.atk ?? 0) > 0 ? 1 : 0)
+    + '|' + (u.hlm ?? '-') + '|' + (u.wep ?? '-') + '|' + (u.arm ?? '-') + '|' + (u.bts ?? '-')
+    + '|' + (u.shd ?? '-') + '|' + (u.rng ?? '-') + '|' + (u.amu ?? '-') + '|' + (u.job ?? 0)
+    + '|' + armLv + '|' + phase;
+}
+
+/** 首帧光栅：把真实现画到锚定原点的小画布，并自动测量实占包围盒（动物/人形双格参数化） */
+function rasterSprite(engine: GameEngine, u: Unit, def: (typeof RACES)[number], fc: number, w: number, h: number, ax: number, ay: number): SpriteRaster | null {
+  const cv = document.createElement('canvas');
+  cv.width = w;
+  cv.height = h;
+  const cx = cv.getContext('2d');
+  if (!cx) return null;
+  cx.imageSmoothingEnabled = false;
+  const cu = { ...u, dpx: ax, dpy: ay }; // 浅克隆：仅锚定光栅原点，其余状态原样
+  dispatchUnitSprite(engine, cu, def, cx, fc);
+  const data = cx.getImageData(0, 0, w, h).data;
+  let minX = w, minY = h, maxX = -1, maxY = -1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (data[(y * w + x) * 4 + 3] > 0) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < 0) { minX = 0; minY = 0; maxX = w - 1; maxY = h - 1; } // 空精灵防御
+  return { cv, ax, ay, sx: minX, sy: minY, sw: maxX - minX + 1, sh: maxY - minY + 1 };
+}
+
+/** 缓存档入口：命中 1 次 drawImage；未命中光栅后入表。不可缓存/无头环境返回 false 走直绘。
+ *  #99：人形走 personCacheKey + 20×16 人形格（常规/睡姿/巨躯/骑兵全分支入缓存）；
+ *  动物走相位表 + 28×18 动物格（涌现非人形与巨兽维持直绘）。 */
+function blitCachedSprite(engine: GameEngine, u: Unit, def: (typeof RACES)[number], wc: CanvasRenderingContext2D, fc: number): boolean {
+  if (spriteCacheSwitch.off) return false; // QA 基线 A/B：全量直绘
+  if (typeof document === 'undefined') return false; // 无头测试环境（node/jiti 垫片）→ 直绘
+  const sprite = def.sprite;
+  let key: string;
+  let cw: number, ch: number, cax: number, cay: number;
+  let isPerson = false;
+  if (sprite === 'person') {
+    if (fc < personCacheGate.offUntil) return false; // 断路中 → 人形直绘（见 personCacheGate 注释）
+    isPerson = true;
+    key = personCacheKey(engine, u, fc);
+    cw = PPC_W; ch = PPC_H; cax = PPC_AX; cay = PPC_AY;
+  } else {
+    if (def.vis || def.dynTint || !SPRITE_CACHEABLE.has(sprite)) return false; // 涌现物种/巨兽 → 直绘
+    const phaseFn = SPRITE_PHASE[sprite];
+    if (!phaseFn) return false; // 相位表未登记 → 安全回退
+    const moving = u.lx !== undefined && (u.lx !== u.x || u.ly !== u.y);
+    key = `${sprite}|${phaseFn(fc, u)}|${moving ? 1 : 0}|${u.flip ? 1 : 0}|${u.hurt > 0 ? 1 : 0}|${u.infected ? 1 : 0}`
+      + (sprite === 'skeleton' ? `|${u.wep ?? '-'}|${(u.atk ?? 0) > 0 ? 1 : 0}` : '');
+    cw = SPRC_W; ch = SPRC_H; cax = SPRC_AX; cay = SPRC_AY;
+  }
+  // #104 atlas 纪元闸：atlas 就绪（epoch 自增）即全缓存失效——否则未就绪期光栅的
+  // 程序化版本会被相位稳定的 key 永久锁定（人形静止 2 相位在数十秒内全部完成光栅，
+  // 此后永远命中旧版；动物因相位更多而自愈——实锤 bug 修复）
+  if (spriteCacheEpochGate !== atlasEpoch.n) {
+    spriteCacheEpochGate = atlasEpoch.n;
+    if (atlasEpoch.n > 0) spriteCache.clear();
+  }
+  let e = spriteCache.get(key);
+  const hit = !!e;
+  if (e) {
+    spriteCache.delete(key);
+    spriteCache.set(key, e); // LRU 触碰（Map 尾部 = 最近）
+    spriteCacheStats.hits++;
+  } else {
+    const r = rasterSprite(engine, u, def, fc, cw, ch, cax, cay);
+    if (!r) return false;
+    e = r;
+    spriteCache.set(key, e);
+    spriteCacheStats.misses++;
+    if (spriteCache.size > SPRITE_CACHE_MAX) {
+      const oldest = spriteCache.keys().next().value;
+      if (oldest !== undefined && oldest !== key) spriteCache.delete(oldest);
+    }
+  }
+  if (isPerson) {
+    // 断路器记账：满帽 且 滚动窗口（2048 次人形 blit）未中率 >40% → 触发回退 900 帧
+    personCacheGate.tot++;
+    if (!hit) personCacheGate.miss++;
+    if (personCacheGate.tot >= 2048) {
+      if (personCacheGate.miss * 5 > personCacheGate.tot * 2 && spriteCache.size >= SPRITE_CACHE_MAX) {
+        personCacheGate.offUntil = fc + 900;
+      }
+      personCacheGate.tot = 0;
+      personCacheGate.miss = 0;
+    }
+  }
+  spriteCacheStats.entries = spriteCache.size;  const px = u.dpx ?? (u.rx ?? u.x) * 2;
   const py = u.dpy ?? (u.ry ?? u.y) * 2;
-  const king = !!u.king;
+  wc.drawImage(e.cv, e.sx, e.sy, e.sw, e.sh, px - (e.ax - e.sx), py - (e.ay - e.sy), e.sw, e.sh);
+  return true;
+}
 
-  // —— P2：水生精灵水面门控（离水不画 —— 防御性：正常情况下引擎保证栖息地） ——
-  if (def.sprite === 'fish' || def.sprite === 'turtle' || def.sprite === 'shark') {
-    if (!onWaterTile(engine, u, false)) return;
-  } else if (def.sprite === 'crab' && !onWaterTile(engine, u, true)) {
-    return;
-  }
-
-  // —— P0-A 精绘档（tier≥3）：×4 精细像素精灵 ——
-  if (tier >= 3 && tryDrawFine(engine, u, def, wc, px, py, king)) return;
-
-  // —— P0-A 色点档（tier 0）：单 rect 国色/族色（超大视野性能保底） ——
-  if (tier === 0) {
-    if (def.sprite === 'person') {
-      const civ = u.civ >= 0 ? engine.civs[u.civ] : null;
-      wc.fillStyle = civ && civ.alive ? civ.colorHex : u.hurt > 0 ? '#ff6b5e' : '#9a8460';
-      wc.fillRect(px - 1, py - 2, 2, 2);
-      if (king) { wc.fillStyle = '#e6ba6c'; wc.fillRect(px - 1, py - 3, 2, 1); }
-      return;
-    }
-    if (!def.vis) {
-      const lod = ANIMAL_LOD[def.sprite];
-      if (lod) {
-        wc.fillStyle = u.hurt > 0 ? '#ff6b5e' : lod[0];
-        wc.fillRect(px - (lod[2] >> 1), py - lod[3], lod[2], lod[3]);
-        return;
-      }
-    }
-    // 无表条目（涌现物种等）→ 落入下方全绘（数量稀少，成本可接受）
-  } else if (tier <= 1) {
-    // —— P0-A 中档 LOD（2.5–5.6）：可读迷你形态 ——
-    if (def.sprite === 'person') {
-      const f = u.flip ? -1 : 1;
-      const hurt = u.hurt > 0;
-      const civ = u.civ >= 0 ? engine.civs[u.civ] : null;
-      const bx0 = f > 0 ? px : px - 1; // 身体左缘（朝向对齐）
-      const moving = u.lx !== undefined && (u.lx !== u.x || u.ly !== u.y);
-      const g = moving ? (fc >> 3) & 1 : -1;
-      // 双腿（两相步态；暗色裤装 —— 免国色系暗化字符串拼接）
-      wc.fillStyle = '#3a342c';
-      if (g === 0) {
-        wc.fillRect(bx0, py, 1, 2);
-        wc.fillRect(bx0 + 1, py + 1, 1, 1);
-      } else if (g === 1) {
-        wc.fillRect(bx0, py + 1, 1, 1);
-        wc.fillRect(bx0 + 1, py, 1, 2);
-      } else {
-        wc.fillRect(bx0, py, 1, 2);
-        wc.fillRect(bx0 + 1, py, 1, 2);
-      }
-      // 躯干（国色 2 宽）
-      wc.fillStyle = hurt ? '#ff6b5e' : civ && civ.alive ? civ.colorHex : '#9a8460';
-      wc.fillRect(bx0, py - 2, 2, 2);
-      // 头（肤色 1×1，朝向前缘）
-      wc.fillStyle = hurt ? '#ff6b5e' : '#d9a066';
-      wc.fillRect(bx0 + (f > 0 ? 1 : 0), py - 3, 1, 1);
-      // 武器像素（攻击时高举；火器深色近战钢色）
-      if (u.wep) {
-        wc.fillStyle = u.wep === 'musket' || u.wep === 'rifle' || u.wep === 'laser_rifle' ? '#4a4038' : '#d9d9d9';
-        wc.fillRect(bx0 + (f > 0 ? 2 : -1), (u.atk ?? 0) > 0 ? py - 4 : py - 2, 1, 1);
-      }
-      // P4 脚底暗描边（森林/湿地背景可读性）
-      wc.fillStyle = 'rgba(20,16,12,0.4)';
-      wc.fillRect(bx0, py + 2, 2, 1);
-      // 国王金冠（头顶 3px）
-      if (king) drawCrown(wc, bx0 + (f > 0 ? 1 : 0), py - 4);
-      return;
-    }
-    if (!def.vis) {
-      const lod = ANIMAL_LOD[def.sprite];
-      if (lod) {
-        const hurt = u.hurt > 0;
-        const w = lod[2], h = lod[3];
-        const hw = w >> 1;
-        const bx = px - hw;
-        const by = py - h;
-        const f = u.flip ? -1 : 1;
-        const moving = u.lx !== undefined && (u.lx !== u.x || u.ly !== u.y);
-        const g = moving ? (fc >> 3) & 1 : -1;
-        // 四肢步态：前后腿常驻；中腿按对角相位起落（提起的腿藏进躯干不画）
-        wc.fillStyle = hurt ? '#cf3f2e' : lod[1];
-        wc.fillRect(bx, py, 1, 1);
-        wc.fillRect(bx + w - 1, py, 1, 1);
-        if (g !== 1) wc.fillRect(bx + 1, py, 1, 1);
-        if (w >= 4 && g !== 0) wc.fillRect(bx + w - 2, py, 1, 1);
-        // 躯干
-        wc.fillStyle = hurt ? '#ff6b5e' : lod[0];
-        wc.fillRect(bx, by, w, h);
-        // P4 背部 1px 受光高光
-        if (w >= 3) {
-          wc.fillStyle = 'rgba(255,255,240,0.3)';
-          wc.fillRect(bx + 1, by, 1, 1);
-        }
-        // 头部暗点（朝向感知：跟随 flip）
-        const headX = px + (u.flip ? -hw - 1 : hw);
-        wc.fillStyle = hurt ? '#cf3f2e' : lod[1];
-        wc.fillRect(headX, by + (h > 2 ? 1 : 0), 1, 1);
-        // P4 脚底暗描边
-        wc.fillStyle = 'rgba(20,16,12,0.35)';
-        wc.fillRect(bx, py + 1, w, 1);
-        // 国王金冠（头顶）
-        if (king) drawCrown(wc, headX, by - 1);
-        return;
-      }
-    }
-  }
-
-  // v3 涌现物种（视觉基因组）：动态种化的非人形物种走程序化生物绘制 —— 外观随进化真实变化
-  // Task 33：水生/沙泳/蛇形族系走专属巨怪形态（不再退化为四足兽形）
-  if (def.vis && def.sprite !== 'person') {
-    const mShape = def.aquatic ? 'aquatic' : def.sandswim ? 'worm' : def.sprite === 'basilisk' || def.sprite === 'snake' || def.sprite === 'dragon' ? 'serpent' : null;
-    const vc = visCacheFor(u.race, def.vis, def.sprite);
-    if (mShape && vc) {
-      drawEmergentMonster(wc, u, vc, mShape, fc);
-      return;
-    }
-    if (vc) {
-      drawEmergentCreature(wc, u, vc, fc);
-      return;
-    }
-  }
-  switch (def.sprite) {
+/** 精灵真实现分发（原 drawUnitBody 主体 switch —— 缓存光栅与直绘共用同一实现，黄金链零影响） */
+function dispatchUnitSprite(engine: GameEngine, u: Unit, def: (typeof RACES)[number], wc: CanvasRenderingContext2D, fc: number) {
+  const px = u.dpx ?? (u.rx ?? u.x) * 2;
+  const py = u.dpy ?? (u.ry ?? u.y) * 2;  switch (def.sprite) {
     case 'person': {
       const civ = u.civ >= 0 ? engine.civs[u.civ] : null;
       drawPerson(wc, u, civ && civ.alive ? civ.color : null, fc, armLvOf(engine, u.civ));
       break;
     }
-    case 'sheep': drawSheep(wc, u); break;
-    case 'wolf': drawWolf(wc, u); break;
-    case 'snowwolf': drawSnowWolf(wc, u); break;
-    case 'bear': drawBear(wc, u); break;
-    case 'deer': drawDeer(wc, u); break;
+    case 'sheep': drawSheep(wc, u, fc); break;
+    case 'wolf': drawWolf(wc, u, fc); break;
+    case 'snowwolf': drawSnowWolf(wc, u, fc); break;
+    case 'bear': drawBear(wc, u, fc); break;
+    case 'deer': drawDeer(wc, u, fc); break;
     case 'penguin': drawPenguin(wc, u, fc); break;
     case 'camel': drawCamel(wc, u, fc); break;
     case 'scorpion': drawScorpion(wc, u, fc); break;
@@ -2445,13 +2554,91 @@ function drawUnitBody(engine: GameEngine, u: Unit, def: (typeof RACES)[number], 
       break;
     }
   }
-  // P0-A：全绘档国王金冠（人形头顶；×2 精灵头顶 = 发际线上一行）
-  if (king && def.sprite === 'person') drawCrown(wc, px, py - 4);
-  // 涌现物种标记：动态种化诞生的新物种头顶 1px 突变色点（一眼辨识演化后裔）
+}
+
+/** 单位本体分发（#102 半单位艺术层后 LOD 两档：zoom<2.5 色点 / ≥2.5 全精灵（动物+人形均走缓存 blit））
+ *  —— 旧「zoom≥8 ×4 精绘档」废除（半单位精灵全 zoom 段同源，跨档跳变消灭）；
+ *  —— 旧「2.5–5.6 中档」降级档早已废除（#98 动物双色块 / #99 人形迷你形）。
+ *  #102 半单位艺术层：本函数全部绘制统一 ×0.5 缩放 —— 1 艺术 px = 0.5 用户单位 = 1 烘焙设备 px
+ *  = 1/8 地形格（docs 方案 1.1A 官方实测：WorldBox 每格 8 艺术 px、人形 13 px ≈ 1.6 格高）。
+ *  旧式未重制精灵立即获得正确比例；#102 重制网格精灵获得双倍密度；色点档尺寸随包装自动减半。 */
+function drawUnitBody(engine: GameEngine, u: Unit, def: (typeof RACES)[number], wc: CanvasRenderingContext2D) {
+  const zoom = engine.cam.zoom;
+  const fc = engine.frameCount;
+  const px = u.dpx ?? (u.rx ?? u.x) * 2;
+  const py = u.dpy ?? (u.ry ?? u.y) * 2;
+  const king = !!u.king;
+
+  // —— P2：水生精灵水面门控（离水不画 —— 防御性：正常情况下引擎保证栖息地） ——
+  if (def.sprite === 'fish' || def.sprite === 'turtle' || def.sprite === 'shark') {
+    if (!onWaterTile(engine, u, false)) return;
+  } else if (def.sprite === 'crab' && !onWaterTile(engine, u, true)) {
+    return;
+  }
+
+  // —— #102 半单位艺术层包装（性能：save/translate/scale/restore ×4 每单位 ≈ 百 ns 级）——
+  wc.save();
+  wc.translate(px, py);
+  wc.scale(0.5, 0.5);
+  wc.translate(-px, -py);
+
+  // —— P0-A 色点档（zoom<2.5）：单 rect 国色/族色（超大视野性能保底；×0.5 后色点减半） ——
+  if (zoom < 2.5) {
+    if (def.sprite === 'person') {
+      const civ = u.civ >= 0 ? engine.civs[u.civ] : null;
+      wc.fillStyle = civ && civ.alive ? civ.colorHex : u.hurt > 0 ? '#ff6b5e' : '#9a8460';
+      wc.fillRect(px - 1, py - 2, 2, 2);
+      if (king) { wc.fillStyle = '#e6ba6c'; wc.fillRect(px - 1, py - 3, 2, 1); }
+      wc.restore();
+      return;
+    }
+    if (!def.vis) {
+      const lod = ANIMAL_LOD[def.sprite];
+      if (lod) {
+        wc.fillStyle = u.hurt > 0 ? '#ff6b5e' : lod[0];
+        wc.fillRect(px - (lod[2] >> 1), py - lod[3], lod[2], lod[3]);
+        wc.restore();
+        return;
+      }
+    }
+    // 无表条目（涌现物种等）→ 落入下方全绘（数量稀少，成本可接受）
+  }
+
+  // v3 涌现物种（视觉基因组）：动态种化的非人形物种走程序化生物绘制 —— 外观随进化真实变化
+  // Task 33：水生/沙泳/蛇形族系走专属巨怪形态（不再退化为四足兽形）
+  if (def.vis && def.sprite !== 'person') {
+    const mShape = def.aquatic ? 'aquatic' : def.sandswim ? 'worm' : def.sprite === 'basilisk' || def.sprite === 'snake' || def.sprite === 'dragon' ? 'serpent' : null;
+    const vc = visCacheFor(u.race, def.vis, def.sprite);
+    if (mShape && vc) {
+      drawEmergentMonster(wc, u, vc, mShape, fc);
+      wc.restore();
+      return;
+    }
+    if (vc) {
+      drawEmergentCreature(wc, u, vc, fc);
+      wc.restore();
+      return;
+    }
+  }
+  // —— #93/#99 缓存档：动物与人形一次 drawImage（未命中或不可缓存 → dispatchUnitSprite 真实现直绘） ——
+  if (blitCachedSprite(engine, u, def, wc, fc)) {
+    // 国冠/涌现色点画在缓存精灵之外（blit 后补，不进 key 不冻结）—— 艺术px 锚位：头顶描边行 y−12
+    if (king && def.sprite === 'person') drawCrown(wc, px, py - 14);
+    if (def.dynTint) {
+      wc.fillStyle = u.hurt > 0 ? '#ff6b5e' : def.dynTint;
+      wc.fillRect(px, py - 14, 1, 1);
+    }
+    wc.restore();
+    return;
+  }
+  dispatchUnitSprite(engine, u, def, wc, fc);
+  // 全绘档国王金冠 + 涌现色点（艺术px 锚位 y−14：14px 身形头顶之上）
+  if (king && def.sprite === 'person') drawCrown(wc, px, py - 14);
   if (def.dynTint) {
     wc.fillStyle = u.hurt > 0 ? '#ff6b5e' : def.dynTint;
-    wc.fillRect(px, py - 4, 1, 1);
+    wc.fillRect(px, py - 14, 1, 1);
   }
+  wc.restore();
 }
 
 /** P0-B：特效粒子「首帧一次性」发射标记（fx() 每次 new 对象 → WeakSet 随特效 GC，零泄漏） */

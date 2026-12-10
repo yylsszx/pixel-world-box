@@ -1,10 +1,12 @@
 // ============ Pixel sprite painters — drawn on the 2px-per-tile world canvas ============
 import type { Building, Effect, GroundItem, ItemKind, Unit } from './types';
-import { T, R, RACES } from './types';
+import { T, R, RACES, JOBS, MOUNTS } from './types';
 import { shiftColor, shiftRgb, visCacheFor, type VisCache } from './emergence';
+import { blitSprite } from './spriteRuntime';
+import { PAL, INFECTED_RGB } from './palette';
 
 const rgb = (c: [number, number, number]) => `rgb(${c[0]},${c[1]},${c[2]})`;
-const mix = (a: [number, number, number], b: [number, number, number], t: number): [number, number, number] => [
+const mix = (a: readonly [number, number, number], b: readonly [number, number, number], t: number): [number, number, number] => [
   Math.round(a[0] + (b[0] - a[0]) * t),
   Math.round(a[1] + (b[1] - a[1]) * t),
   Math.round(a[2] + (b[2] - a[2]) * t),
@@ -42,211 +44,218 @@ const ARMOR_LOOK: Record<string, { base: string; det?: string; glow?: boolean }>
   energy_shield: { base: '#1d3a44', det: '#7df9ff', glow: true },
 };
 
-/** 胸甲片：底色平铺 + 前缘细节点；发光甲每 8 帧呼吸闪烁（秘银/黄金/黑曜石/能量盾） */
-function paintArmorPlate(ctx: CanvasRenderingContext2D, u: Unit, px: number, hY: number, f: number, t: number, wide = 2) {
+/** 胸甲片（#102 半单位重锚）：胸口三行区 5 宽（臂行+衣摆）+ 面朝侧肩位细节；发光甲呼吸闪烁 */
+function paintArmorPlate(ctx: CanvasRenderingContext2D, u: Unit, px: number, y: number, f: number, t: number) {
+  // y = 肩行（新身形 y−5）；胸甲覆盖 y..y+2，内宽 5（px−2..px+2）
   const look = u.arm ? ARMOR_LOOK[u.arm] : undefined;
   if (!look) return;
   ctx.fillStyle = look.base;
-  ctx.fillRect(px - 1, hY - 1, wide, 1);
-  // 细节点落在面朝侧前缘（肩位）：披甲的方向感
+  ctx.fillRect(px - 2, y, 5, 3);
   if (look.det) {
     ctx.fillStyle = look.det;
-    ctx.fillRect(f > 0 ? px + wide - 2 : px - wide + 1, hY - 1, 1, 1);
+    ctx.fillRect(f > 0 ? px + 1 : px - 2, y, 1, 2); // 面朝侧肩甲棱
   }
   if (look.glow && ((t >> 3) & 1) === 1) {
     ctx.fillStyle = look.det ?? '#ffffff';
-    ctx.fillRect(f > 0 ? px - wide + 1 : px + wide - 2, hY - 1, 1, 1); // 后缘流光交替
+    ctx.fillRect(f > 0 ? px - 2 : px + 1, y + 2, 1, 1); // 后缘流光
   }
 }
 
-/** 披风背饰层（暗影斗篷/帝王华服）：画在身体之前——披在背上，被躯干轮廓压住正面；
- *  下摆随步频摆动，帝王金线 hem 王国色阶可见 */
-function paintCape(ctx: CanvasRenderingContext2D, u: Unit, px: number, hY: number, f: number, isMoving: boolean, t: number, giant = false) {
+/** 披风背饰层（#102 半单位重锚）：身后 2 宽垂披（肩至胯 6 行）+ 下摆随步频外飘；
+ *  帝王金线 hem 王国色阶可见（暗影斗篷/帝王华服） */
+function paintCape(ctx: CanvasRenderingContext2D, u: Unit, px: number, y: number, f: number, isMoving: boolean, t: number) {
   if (u.arm !== 'shadow_cloak' && u.arm !== 'emperor_robe') return;
   const royal = u.arm === 'emperor_robe';
-  const backX = giant ? px - 3 * f : px - 2 * f;
+  const backX = px - 6 * f;
   const flutter = isMoving && ((t >> 3) & 1) === 1 ? 1 : 0;
   ctx.fillStyle = royal ? '#5a1f8a' : '#241f30';
-  if (giant) {
-    ctx.fillRect(backX, hY - 3, 1, 4);
-    ctx.fillRect(backX - f, hY - 1 + flutter, 1, 3 - flutter);
-  } else {
-    ctx.fillRect(backX, hY - 2, 1, 3);
-    ctx.fillRect(backX - f, hY - 1 + flutter, 1, 2 - flutter);
-  }
+  ctx.fillRect(backX, y - 5, 2, 6);
+  ctx.fillRect(backX - f, y - 2 + flutter, 2, 3 - flutter);
   if (royal) {
     ctx.fillStyle = '#f5c842'; // 金线 hem
-    ctx.fillRect(backX - f, giant ? hY + 1 - flutter : hY + 1 - flutter, 1, 1);
+    ctx.fillRect(backX - f, y + flutter, 2, 1);
   }
 }
 
-/** 盾牌副手层：平时挂于面朝反侧身位；接敌举盾（atk）时前移护身——盾墙朝向敌阵 */
-function paintShield(ctx: CanvasRenderingContext2D, u: Unit, px: number, hY: number, f: number, _t: number, giant = false) {
+/** 盾牌副手层（#102 半单位重锚）：平时挂于面朝反侧身位；接敌举盾（atk）时前移护身——盾墙朝向敌阵 */
+function paintShield(ctx: CanvasRenderingContext2D, u: Unit, px: number, y: number, f: number, _t: number) {
   if (!u.shd) return;
   const brace = (u.atk ?? 0) > 0;
-  const h = giant ? 3 : 2;
-  const top = giant ? hY - 3 : hY - 2;
-  const sx = brace ? px + (giant ? 2 : 1) * f : px - (giant ? 3 : 2) * f;
+  const top = y - 5;
+  const h = 5;
+  const sx = brace ? px + 5 * f : px - 6 * f;
   switch (u.shd) {
-    case 'round_shield': // 圆木盾：木底 + 铁钉心
-      ctx.fillStyle = '#8a5a34'; ctx.fillRect(sx, top, 1, h);
-      ctx.fillStyle = '#c0c6cc'; ctx.fillRect(sx, top + (h >> 1), 1, 1);
+    case 'round_shield': // 圆木盾：木底 + 铁钉心 + 暗缘
+      ctx.fillStyle = '#8a5a34'; ctx.fillRect(sx, top + 1, 2, h - 2);
+      ctx.fillStyle = '#c0c6cc'; ctx.fillRect(sx, top + 2, 2, 1);
+      ctx.fillStyle = '#4a3420'; ctx.fillRect(sx, top + 1, 1, h - 2);
       break;
     case 'wood_shield': // 木盾：深木 + 板缝
-      ctx.fillStyle = '#6e4a2b'; ctx.fillRect(sx, top, 1, h + (giant ? 1 : 0));
-      ctx.fillStyle = '#4a3420'; ctx.fillRect(sx, top + 1, 1, 1);
+      ctx.fillStyle = '#6e4a2b'; ctx.fillRect(sx, top, 2, h);
+      ctx.fillStyle = '#4a3420'; ctx.fillRect(sx, top + 2, 2, 1);
       break;
-    case 'kite_shield': // 鸢形盾：蓝钢面 + 金脊
-      ctx.fillStyle = '#5a78a0'; ctx.fillRect(sx, top, 1, h);
-      ctx.fillStyle = '#f5c842'; ctx.fillRect(sx, top, 1, 1);
+    case 'kite_shield': // 鸢形盾：蓝钢面 + 金脊 + 下收尖
+      ctx.fillStyle = '#5a78a0'; ctx.fillRect(sx, top, 2, h - 1);
+      ctx.fillStyle = '#f5c842'; ctx.fillRect(sx, top, 2, 1);
+      ctx.fillStyle = '#3a5a80'; ctx.fillRect(sx, top + 3, 1, 1);
       break;
     case 'spiked_shield': // 刺击盾：木底 + 外向棘刺（举盾时刺向敌向）
-      ctx.fillStyle = '#6e4a2b'; ctx.fillRect(sx, top, 1, h);
+      ctx.fillStyle = '#6e4a2b'; ctx.fillRect(sx, top, 2, h);
       ctx.fillStyle = '#e8e8e8';
-      ctx.fillRect(brace ? sx + f : sx, top - 1, 1, 1);
+      ctx.fillRect(brace ? sx + f : sx, top + 1, 1, 1);
+      ctx.fillRect(brace ? sx + f : sx, top + 3, 1, 1);
       break;
     case 'iron_shield': // 铁盾：灰钢 + 铆钉
-      ctx.fillStyle = '#b7bec6'; ctx.fillRect(sx, top, 1, h);
-      ctx.fillStyle = '#6e7884'; ctx.fillRect(sx, top, 1, 1);
+      ctx.fillStyle = '#b7bec6'; ctx.fillRect(sx, top, 2, h);
+      ctx.fillStyle = '#6e7884'; ctx.fillRect(sx, top, 2, 1);
+      ctx.fillStyle = '#8a929c'; ctx.fillRect(sx, top + 2, 1, 1);
       break;
     case 'tower_shield': // 塔盾：半身高木墙 + 铁箍横肋
-      ctx.fillStyle = '#8a5a34'; ctx.fillRect(sx, top, giant ? 2 : 1, h + 1);
-      ctx.fillStyle = '#6e7884'; ctx.fillRect(sx, top + 1, giant ? 2 : 1, 1);
+      ctx.fillStyle = '#8a5a34'; ctx.fillRect(sx, top - 1, 3, h + 2);
+      ctx.fillStyle = '#6e7884'; ctx.fillRect(sx, top + 1, 3, 1);
       break;
     default: // 未知盾：木底兜底（数据先行，视觉不崩）
-      ctx.fillStyle = '#8a5a34'; ctx.fillRect(sx, top, 1, h);
+      ctx.fillStyle = '#8a5a34'; ctx.fillRect(sx, top, 2, h);
   }
 }
 
-/** 高帽顶高：法师尖帽/王者之冠比头高一截——头顶职业徽标要跟着抬，不然被帽压住 */
+/** 高帽顶高（#102 艺术px 口径）：法师尖帽/王者之冠比头高一截——头顶职业徽标要跟着抬 */
 function hatBadgeLift(u: Unit): number {
   switch (u.hlm) {
-    case 'wizard_hat': case 'crown_kings': return 2;
-    case 'gold_crown': case 'dragon_skull': case 'horned_helm': case 'viking_helm': case 'archer_cap': return 1;
+    case 'wizard_hat': case 'crown_kings': return 3;
+    case 'gold_crown': case 'dragon_skull': case 'horned_helm': case 'viking_helm': case 'archer_cap': return 2;
     default: return 0;
   }
 }
 
-/** 头盔层：压着头发画（先头脸后盔）；全覆式盔（骑士/骷髅/术士）接管脸与瞳位，开放盔保留五官 */
-function paintHelmet(ctx: CanvasRenderingContext2D, u: Unit, px: number, headTop: number, faceTop: number, f: number, t: number, giant = false) {
+/** 头盔层（#102 半单位重锚：头内宽 5 = px−2..px+2，headTop=y−12 / faceTop=y−8）：
+ *  压着头发画（先头脸后盔）；全覆式盔（骑士/骷髅/术士）接管脸与瞳位，开放盔保留五官 */
+function paintHelmet(ctx: CanvasRenderingContext2D, u: Unit, px: number, headTop: number, faceTop: number, f: number, t: number) {
   const k = u.hlm;
   if (!k) return;
-  const hw = giant ? 3 : 2;
-  const pc = giant ? px + (f > 0 ? 1 : -2) : px + (f > 0 ? 0 : -1); // 前柱（瞳位）
-  const of_ = giant ? px + (f > 0 ? 2 : -3) : px + (f > 0 ? 1 : -2); // 前外悬（帽檐/吻突）
-  const ob = giant ? px + (f > 0 ? -2 : 2) : px + (f > 0 ? -2 : 1); // 后外悬（翎羽/盔缨）
+  const hw = 5;
+  const pc = f > 0 ? px + 1 : px - 1; // 前柱（面朝侧）
+  const of_ = f > 0 ? px + 3 : px - 3; // 前外悬（帽檐/吻突）
+  const ob = f > 0 ? px - 3 : px + 3; // 后外悬（翎羽/盔缨）
   const steel = '#b7bec6', steelL = '#cfd4da', steelD = '#6e7884';
   switch (k) {
-    case 'leather_cap': // 皮帽：皮革帽顶 + 前伸帽檐
-      ctx.fillStyle = '#8a5a34'; ctx.fillRect(px - 1, headTop, hw, 1);
-      ctx.fillStyle = '#6e4a2b'; ctx.fillRect(of_, headTop, 1, 1);
+    case 'leather_cap': // 皮帽：皮革帽顶两行 + 前伸帽檐
+      ctx.fillStyle = '#8a5a34'; ctx.fillRect(px - 2, headTop, hw, 2);
+      ctx.fillStyle = '#6e4a2b'; ctx.fillRect(of_, headTop + 1, 1, 1);
       break;
     case 'archer_cap': // 猎手帽：绿帽 + 后飘红翎
-      ctx.fillStyle = '#4a7a34'; ctx.fillRect(px - 1, headTop, hw, 1);
-      ctx.fillStyle = '#cf3f2e'; ctx.fillRect(ob, headTop - 1, 1, 1);
+      ctx.fillStyle = '#4a7a34'; ctx.fillRect(px - 2, headTop, hw, 2);
+      ctx.fillStyle = '#3a6228'; ctx.fillRect(px - 2, headTop + 1, hw, 1);
+      ctx.fillStyle = '#cf3f2e'; ctx.fillRect(ob, headTop - 1, 1, 2);
       break;
-    case 'iron_helm': // 铁盔：钢顶 + 后颊护
-      ctx.fillStyle = steel; ctx.fillRect(px - 1, headTop, hw, 1);
-      ctx.fillStyle = steelD; ctx.fillRect(f > 0 ? px - 1 : px + (giant ? 2 : 1) - 1, faceTop, 1, 1);
+    case 'iron_helm': // 铁盔：钢顶两行 + 后颊护 + 目缘
+      ctx.fillStyle = steel; ctx.fillRect(px - 2, headTop, hw, 2);
+      ctx.fillStyle = steelL; ctx.fillRect(px - 2, headTop, 1, 2);
+      ctx.fillStyle = steelD; ctx.fillRect(f > 0 ? px - 2 : px + 1, faceTop - 1, 1, 2);
       break;
-    case 'horned_helm': // 兽角盔：钢顶 + 双角外张
-      ctx.fillStyle = steel; ctx.fillRect(px - 1, headTop, hw, 1);
+    case 'horned_helm': // 兽角盔：钢顶 + 双角外张上挑
+      ctx.fillStyle = steel; ctx.fillRect(px - 2, headTop, hw, 2);
+      ctx.fillStyle = steelD; ctx.fillRect(px - 2, headTop + 1, hw, 1);
       ctx.fillStyle = '#e8dcc8';
-      ctx.fillRect(px - 2, headTop - 1, 1, 1); ctx.fillRect(px + (giant ? 2 : 1), headTop - 1, 1, 1);
+      ctx.fillRect(px - 4, headTop - 2, 1, 2); ctx.fillRect(px + 3, headTop - 2, 1, 2);
+      ctx.fillRect(px - 4, headTop - 3, 1, 1); ctx.fillRect(px + 3, headTop - 3, 1, 1);
       break;
-    case 'wizard_hat': { // 法师尖帽：3 宽帽檐罩发 + 前倾锥顶 + 星尖闪烁
-      ctx.fillStyle = '#6a3cb0'; ctx.fillRect(px - 1, headTop, giant ? 3 : 2, 1);
-      ctx.fillRect(of_, headTop, 1, 1);
-      ctx.fillStyle = '#7d4bc4'; ctx.fillRect(pc, headTop - 1, 1, 1);
-      if (((t >> 3) & 1) === 1) { ctx.fillStyle = '#7df9ff'; ctx.fillRect(pc, headTop - 2, 1, 1); }
+    case 'wizard_hat': { // 法师尖帽：7 宽帽檐罩发 + 前倾锥顶 + 星尖闪烁
+      ctx.fillStyle = '#6a3cb0'; ctx.fillRect(px - 3, headTop + 1, 7, 1);
+      ctx.fillRect(px - 2, headTop, hw, 1);
+      ctx.fillStyle = '#7d4bc4'; ctx.fillRect(pc, headTop - 1, 2, 1);
+      ctx.fillRect(pc, headTop - 2, 1, 1);
+      if (((t >> 3) & 1) === 1) { ctx.fillStyle = '#7df9ff'; ctx.fillRect(pc, headTop - 3, 1, 1); }
       break;
     }
-    case 'knight_helm': // 骑士全盔：钢面覆脸 + 目缝 + 后飘盔缨
+    case 'knight_helm': // 骑士全盔：钢面覆顶与脸 + 目缝 + 后飘盔缨
       ctx.fillStyle = steelL;
-      ctx.fillRect(px - 1, headTop, hw, 1);
-      ctx.fillRect(px - 1, faceTop, hw, 1);
-      ctx.fillStyle = '#14100c'; ctx.fillRect(pc, faceTop, 1, 1);
-      ctx.fillStyle = '#cf3f2e'; ctx.fillRect(ob, headTop - 1, 1, 1);
+      ctx.fillRect(px - 2, headTop, hw, 2);
+      ctx.fillRect(px - 2, faceTop - 1, hw, 2);
+      ctx.fillStyle = steelD; ctx.fillRect(px - 2, faceTop, hw, 1);
+      ctx.fillStyle = '#14100c'; ctx.fillRect(pc, faceTop - 1, 1, 1);
+      ctx.fillStyle = '#cf3f2e'; ctx.fillRect(ob, headTop - 1, 1, 2);
       break;
-    case 'warlock_hood': // 术士兜帽：罩顶 + 后柱帽沿 + 紫瞳幽光（暴击流）
+    case 'warlock_hood': // 术士兜帽：罩顶三行 + 后垂帽沿 + 紫瞳幽光（暴击流）
       ctx.fillStyle = '#2a2433';
-      ctx.fillRect(px - 1, headTop, hw, 1);
-      ctx.fillRect(f > 0 ? px - 1 : px + (giant ? 2 : 1) - 1, faceTop, 1, 1);
-      ctx.fillStyle = ((t >> 2) & 1) === 1 ? '#b56cf0' : '#8a3fd0'; ctx.fillRect(pc, faceTop, 1, 1);
+      ctx.fillRect(px - 2, headTop, hw, 3);
+      ctx.fillRect(f > 0 ? px - 3 : px + 1, headTop + 1, 2, 2);
+      ctx.fillStyle = ((t >> 2) & 1) === 1 ? '#b56cf0' : '#8a3fd0';
+      ctx.fillRect(pc, faceTop - 1, 1, 1); ctx.fillRect(pc + f, faceTop - 1, 1, 1);
       break;
-    case 'viking_helm': // 维京战盔：钢顶 + 双侧白翼
-      ctx.fillStyle = steel; ctx.fillRect(px - 1, headTop, hw, 1);
+    case 'viking_helm': // 维京战盔：钢顶 + 双侧白翼 + 鼻梁
+      ctx.fillStyle = steel; ctx.fillRect(px - 2, headTop, hw, 2);
+      ctx.fillStyle = steel; ctx.fillRect(px, headTop + 2, 1, 3); // 鼻梁延伸
       ctx.fillStyle = '#e8e8e8';
-      ctx.fillRect(px - 2, headTop - 1, 1, 1); ctx.fillRect(px + (giant ? 2 : 1), headTop - 1, 1, 1);
+      ctx.fillRect(px - 4, headTop - 1, 2, 1); ctx.fillRect(px + 3, headTop - 1, 2, 1);
       break;
     case 'skull_mask': // 骷髅面甲：骨面接管脸 + 眼窝 + 齿线
-      ctx.fillStyle = '#e8e0d0'; ctx.fillRect(px - 1, faceTop, hw, 1);
-      ctx.fillStyle = '#14100c'; ctx.fillRect(pc, faceTop, 1, 1);
-      ctx.fillStyle = '#8a8274'; ctx.fillRect(px - 1, faceTop + 1, hw, 1);
+      ctx.fillStyle = '#e8e0d0'; ctx.fillRect(px - 2, faceTop - 1, hw, 2);
+      ctx.fillStyle = '#14100c'; ctx.fillRect(px - 2, faceTop, 2, 1); ctx.fillRect(px + 1, faceTop, 2, 1);
+      ctx.fillStyle = '#8a8274'; ctx.fillRect(px - 2, faceTop + 1, hw, 1);
       break;
     case 'gold_crown': // 黄金王冠：双齿金冠 + 前齿红宝石
       ctx.fillStyle = '#f5c842';
-      ctx.fillRect(px - 1, headTop, hw, 1);
-      ctx.fillRect(px - 1, headTop - 1, hw, 1);
+      ctx.fillRect(px - 2, headTop, hw, 1);
+      ctx.fillRect(px - 2, headTop - 1, 1, 1); ctx.fillRect(px + 2, headTop - 1, 1, 1);
       ctx.fillStyle = '#cf3f2e'; ctx.fillRect(pc, headTop - 1, 1, 1);
       break;
     case 'dragon_skull': // 龙骨冠：骨眉 + 后掠双角
       ctx.fillStyle = '#e8dcc8';
-      ctx.fillRect(px - 1, headTop, hw, 1);
-      ctx.fillRect(ob, headTop - 1, 1, 1);
-      ctx.fillRect(ob - (f > 0 ? 1 : -1), headTop, 1, 1);
+      ctx.fillRect(px - 2, headTop, hw, 1);
+      ctx.fillRect(ob, headTop - 2, 1, 3);
+      ctx.fillRect(ob - f, headTop - 1, 1, 1);
       break;
     case 'crown_kings': // 王者之冠：金冠三层 + 中尖圣辉闪烁
       ctx.fillStyle = '#ffd93d';
-      ctx.fillRect(px - 1, headTop, hw, 1);
-      ctx.fillRect(px - 1, headTop - 1, hw, 1);
-      ctx.fillRect(pc, headTop - 2, 1, 1);
-      if (((t >> 3) & 1) === 1) { ctx.fillStyle = '#7df9ff'; ctx.fillRect(pc, headTop - 2, 1, 1); }
+      ctx.fillRect(px - 2, headTop, hw, 2);
+      ctx.fillRect(px - 2, headTop - 1, 1, 1); ctx.fillRect(px, headTop - 2, 1, 2); ctx.fillRect(px + 2, headTop - 1, 1, 1);
+      if (((t >> 3) & 1) === 1) { ctx.fillStyle = '#7df9ff'; ctx.fillRect(px, headTop - 3, 1, 1); }
       break;
     default: // 未知盔：钢盔兜底
-      ctx.fillStyle = steel; ctx.fillRect(px - 1, headTop, hw, 1);
+      ctx.fillStyle = steel; ctx.fillRect(px - 2, headTop, hw, 2);
   }
 }
 
-/** 弓形制：C 形弓臂（上下臂收向身体、弓腹前凸）+ 弦；接敌时搭箭（杆朝面朝方向） */
+/** 弓形制（#102 艺术px）：C 形弓臂（上下臂收向身体、弓腹前凸）+ 弦；接敌时搭箭（杆朝面朝方向） */
 function paintBow(ctx: CanvasRenderingContext2D, px: number, hY: number, f: number, atk: boolean) {
   ctx.fillStyle = '#8a5a34';
-  ctx.fillRect(px + f, hY - 3, 1, 1); // 上弓臂
-  ctx.fillRect(px + 2 * f, hY - 2, 1, 1); // 弓腹（前凸）
-  ctx.fillRect(px + f, hY - 1, 1, 1); // 下弓臂
-  ctx.fillStyle = '#d8d0c0'; ctx.fillRect(px + f, hY - 2, 1, 1); // 弦
+  ctx.fillRect(px + f, hY - 5, 1, 2); // 上弓臂
+  ctx.fillRect(px + 2 * f, hY - 4, 1, 3); // 弓腹（前凸）
+  ctx.fillRect(px + f, hY - 2, 1, 2); // 下弓臂
+  ctx.fillStyle = '#d8d0c0'; ctx.fillRect(px + f, hY - 4, 1, 3); // 弦
   if (atk) {
-    ctx.fillStyle = '#6e4a2b'; ctx.fillRect(px + 2 * f, hY - 2, 1, 1); // 箭杆
-    ctx.fillStyle = '#e8e8e8'; ctx.fillRect(px + 3 * f, hY - 2, 1, 1); // 箭簇
+    ctx.fillStyle = '#6e4a2b'; ctx.fillRect(px + 2 * f, hY - 4, 1, 3); // 箭杆
+    ctx.fillStyle = '#e8e8e8'; ctx.fillRect(px + 3 * f, hY - 4, 1, 1); // 箭簇
   }
 }
 
-/** 杖形制：竖杖身 + 顶珠（学徒/法师/风暴/大魔导师各自宝珠色，高阶呼吸闪烁）；施法时杖顶闪光 */
+/** 杖形制（#102 艺术px）：竖杖身 5 高 + 顶珠（学徒/法师/风暴/大魔导师各自宝珠色，高阶呼吸闪烁）；施法时杖顶闪光 */
 function paintStaff(ctx: CanvasRenderingContext2D, u: Unit, px: number, hY: number, f: number, t: number) {
-  const sx = px + 2 * f;
-  ctx.fillStyle = '#6e4a2b'; ctx.fillRect(sx, hY - 3, 1, 3);
+  const sx = px + 3 * f;
+  ctx.fillStyle = '#6e4a2b'; ctx.fillRect(sx, hY - 5, 1, 5);
   const orbs: Record<string, [string, boolean]> = {
     wood_staff: ['#c9873a', false], mage_staff: ['#5ba8e0', false],
     storm_staff: ['#7df9ff', true], archmage_staff: ['#b56cf0', true],
   };
   const orb = orbs[u.wep ?? ''] ?? ['#c9873a', false];
   ctx.fillStyle = orb[1] && ((t >> 2) & 1) === 1 ? '#ffffff' : orb[0];
-  ctx.fillRect(sx, hY - 4, 1, 1);
+  ctx.fillRect(sx, hY - 6, 1, 1);
   if ((u.atk ?? 0) > 0) {
-    ctx.fillStyle = '#ffffff'; ctx.fillRect(sx, hY - 5, 1, 1); // 施法闪光
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(sx, hY - 7, 1, 1); // 施法闪光
   }
 }
 
-/** 斧形制：斧柄垂立 + 顶刃；挥砍时刃高举过顶 + 刃光 */
+/** 斧形制（#102 艺术px）：斧柄垂立 4 高 + 顶刃 2 宽；挥砍时刃高举过顶 + 刃光 */
 function paintAxe(ctx: CanvasRenderingContext2D, px: number, hY: number, f: number, atk: boolean) {
-  const hx = px + 2 * f;
+  const hx = px + 3 * f;
   if (atk) {
-    ctx.fillStyle = '#6e4a2b'; ctx.fillRect(hx, hY - 3, 1, 2);
-    ctx.fillStyle = '#dfe4ea'; ctx.fillRect(hx, hY - 4, 1, 1);
-    ctx.fillStyle = '#ffffff'; ctx.fillRect(hx + f, hY - 4, 1, 1);
+    ctx.fillStyle = '#6e4a2b'; ctx.fillRect(hx, hY - 5, 1, 4);
+    ctx.fillStyle = '#dfe4ea'; ctx.fillRect(hx, hY - 7, 2, 2);
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(hx + f, hY - 7, 1, 1);
   } else {
-    ctx.fillStyle = '#6e4a2b'; ctx.fillRect(hx, hY - 2, 1, 2);
-    ctx.fillStyle = '#b7bec6'; ctx.fillRect(hx, hY - 3, 1, 1);
+    ctx.fillStyle = '#6e4a2b'; ctx.fillRect(hx, hY - 3, 1, 4);
+    ctx.fillStyle = '#b7bec6'; ctx.fillRect(hx, hY - 5, 2, 2);
   }
 }
 
@@ -384,6 +393,85 @@ function paintBootsFine(ctx: CanvasRenderingContext2D, u: Unit, fx: number, dy: 
  * 强盗兜帽、僵尸前伸双臂、蜥蜴人吻部与摆尾、哥布林大耳）/ 呼吸起伏 / 挥击姿势。
  * 适用种族：人类/精灵/矮人/兽人/强盗/僵尸/蜥蜴人/哥布林。
  */
+
+// ============ #104 开源素材贴图层（Dawnlike CC-BY 4.0 + Kenney CC0）============
+// fast path 原则 = atlas 未就绪/特殊姿态（睡/骑乘/乘船/巨人）→ 返回 false 完整回落
+// 远端程序化精绘（#98~#103 半单位重制）作为兜底与涌现物种通道保留 —— 双路线并存。
+// 坐标约定：与各宿主函数同坐标系（人形/动物 = 用户单位 px；建筑/树 = 4px/格内部坐标，
+// render 层 scale(0.5) 包裹由 blit scale:2 补偿）。精灵光栅缓存自动继承贴图输出
+// （atlasEpoch 纪元闸保证就绪后缓存整体失效，见 render.ts）。
+
+/** 职业 → Dawnlike Player 帧表（peasant/farmer/warrior/archer/builder/merchant/miner/noble/king） */
+const JOB_SPRITES: Record<number, string> = {
+  0: 'p_peasant', 1: 'p_farmer', 2: 'p_warrior', 3: 'p_archer',
+  4: 'p_builder', 5: 'p_merchant', 6: 'p_miner', 7: 'p_noble', 8: 'p_king',
+};
+
+/** 动物物种 sprite 键 → atlas 帧名 */
+const UNIT_SPRITE_ATLAS: Record<string, string> = {
+  sheep: 'q_sheep', wolf: 'q_wolf', snowwolf: 'q_snowwolf', bear: 'q_bear',
+  deer: 'q_deer', camel: 'q_camel', pig: 'f_pig', rabbit: 'q_rabbit',
+  fox: 'q_fox', chicken: 'f_chicken', penguin: 'a_penguin', snake: 'r_snake',
+  fish: 'a_fish', crab: 'a_crab', turtle: 'a_turtle', shark: 'a_shark',
+  skeleton: 'u_skeleton', horse: 'q_horse',
+};
+
+/** 人形单位帧选择：国王/僵尸/种族优先，其余按职业换装（WorldBox「换装即换帧」） */
+function blitPersonFrame(
+  wc: CanvasRenderingContext2D, u: Unit, civColor: [number, number, number] | null,
+  px: number, py: number, step: number,
+): boolean {
+  let name: string;
+  if (u.king) name = 'p_king';
+  else if (u.race === R.ZOMBIE) name = 'u_zombie';
+  else if (u.race === R.BANDIT) name = 'p_bandit';
+  else if (u.race === R.MAGE) name = 'p_mage';
+  else if (u.race === R.GOBLIN) name = 'p_goblin';
+  else if (u.race === R.DWARF) name = 'p_dwarf';
+  else if (u.race === R.ORC) name = 'p_orc';
+  else if (u.race === R.LIZARD) name = 'p_lizard';
+  else if (u.race === R.ELF) name = 'p_elf';
+  else name = JOB_SPRITES[u.job ?? 0] ?? 'p_peasant';
+  return blitSprite(wc, name, px, py, {
+    frame: step, flip: u.flip,
+    tint: name === 'p_king' ? null : civColor, // 国王金冠华袍不染（染色吞王冠）
+    hurt: u.hurt > 0, shadow: true,
+  });
+}
+
+/** 建筑贴图（Kenney RTS Medieval）：kind → 三档 tier 换装；render 层 ×0.5 由 scale 2 补偿 */
+const BUILDING_SPRITE_ATLAS: Record<number, string[]> = {
+  1: ['b_house', 'b_house_g', 'b_barn'],
+  2: ['b_capital', 'b_castle', 'b_castle'],
+  3: ['b_tower', 'b_tower', 'b_barracks'],
+  4: ['f_row', 'f_wheat0', 'f_wheat1'],
+  5: ['b_barracks', 'b_barracks', 'b_barracks'],
+  6: ['b_castle', 'b_castle', 'b_castle'],
+  8: ['b_library', 'b_library', 'b_library'],
+  9: ['b_market', 'b_market', 'b_market'],
+  10: ['b_temple', 'b_temple', 'b_temple'],
+  12: ['b_house_g', 'b_house_g', 'b_house_g'],
+  18: ['b_mine', 'b_mine', 'b_mine'],
+};
+
+function blitBuildingAtlas(wc: CanvasRenderingContext2D, b: Building, tier: number): boolean {
+  const list = BUILDING_SPRITE_ATLAS[b.kind];
+  if (!list) return false;
+  const name = list[Math.min(2, Math.max(0, tier))];
+  // 内部 4px/格坐标（外层 scale 0.5 → 屏幕 2px/格）：32 内部px = 16 用户px ≈ WB 房 2×2 格
+  return blitSprite(wc, name, b.x * 4 + 2, b.y * 4 + 10, { scale: 2 });
+}
+
+/** 树贴图：variant 群落 × season 季相（冬秃/夏松保留程序化枝干形态） */
+function blitTreeAtlas(wc: CanvasRenderingContext2D, x: number, y: number, variant: number, season: number): boolean {
+  if (season === 3) return false;
+  const names = season === 2
+    ? ['t_autumn', 't_autumn2', 't_oak2', 't_autumn']
+    : ['t_oak', 't_oak2', 't_pine', 't_oak3', 't_pine3', 't_bush'];
+  const name = names[variant % names.length];
+  return blitSprite(wc, name, x * 4 + 2, y * 4 + 2 + 7, { scale: 2 });
+}
+
 export function drawPerson(ctx: CanvasRenderingContext2D, u: Unit, civColor: [number, number, number] | null, t = 0, armLv = 0) {
   const px = u.dpx ?? (u.rx ?? u.x) * 2;
   const py = u.dpy ?? (u.ry ?? u.y) * 2;
@@ -400,6 +488,10 @@ export function drawPerson(ctx: CanvasRenderingContext2D, u: Unit, civColor: [nu
   const bob = isMoving && step === 1 ? 1 : 0;
   const breath = !isMoving && ((t >> 4) & 1) === 1 ? 1 : 0;
   const y = py - bob - breath;
+  // —— #104 贴图 fast path：Dawnlike 职业帧 + 王国色染色；特殊姿态回落程序化精绘 ——
+  if (!u.sleep && !u.mount && !u.boat && u.trait !== 'giant') {
+    if (blitPersonFrame(ctx, u, civColor, px, py, step)) return;
+  }
 
   // 衣布配色：蜥蜴人/哥布林无王国时着本族衣；文明单位披王国色
   let cloth: [number, number, number];
@@ -413,31 +505,33 @@ export function drawPerson(ctx: CanvasRenderingContext2D, u: Unit, civColor: [nu
   const hairCol = race !== R.ZOMBIE && u.age > u.maxAge * 0.78 ? (vis ? shiftColor('#c9c5bd', vis) : '#c9c5bd') : vis ? shiftColor(hairBase, vis) : hairBase;
 
   // —— 昼夜节律：睡姿（横躺 + 闭眼 + zZ 气泡）—— 独立绘制分支，装备层不参与（躺下卸甲）；巨躯同适用 ——
+  // #102 半单位重锚：横躺体长 16 艺术 px（腿 4 + 躯干 6 + 头 5 + 发 4），贴地 y..y+2
   if (u.sleep) {
     const hd = f > 0 ? 1 : -1; // 头端方向
-    const breath = ((t >> 5) & 1) === 1 ? 1 : 0; // 慢呼吸（躯干起伏）
+    const br = ((t >> 5) & 1) === 1 ? 1 : 0; // 慢呼吸（躯干隆起）
     ctx.fillStyle = 'rgba(0,0,0,0.2)';
-    ctx.fillRect(px - 3, y + 3, 6, 1); // 横躺长影
-    // 腿蜷曲（裤色）
+    ctx.fillRect(px - 7, py + 2, 14, 1); // 横躺长影
+    // 腿蜷曲（裤色 4 宽 + 脚弯）
     ctx.fillStyle = rgb(pants);
-    ctx.fillRect(px - 2 * hd - (hd > 0 ? 1 : 0), y + 2, 2, 1);
-    // 躯干横置（衣色；呼吸时 2 高微微隆起）
+    ctx.fillRect(px - 5 * hd - (hd > 0 ? 1 : 0), py, 4, 1);
+    ctx.fillRect(px - 5 * hd - (hd > 0 ? 1 : 0), py + 1, 2, 1);
+    // 躯干横置（衣色 6 宽；呼吸时 2 高微微隆起）
     ctx.fillStyle = u.hurt > 0 ? '#ff3b30' : rgb(cloth);
-    ctx.fillRect(px - 1, y + 2 - breath, 3, 1 + breath);
-    // 头 2x2 侧枕（肤色）+ 发 + 闭眼线（无瞳孔 —— 眼帘合拢）
-    const hxm = px + 2 * hd - (hd > 0 ? 1 : 0);
+    ctx.fillRect(px - 2 * hd - (hd > 0 ? 1 : 0), py - br, 6, 2);
+    // 头侧枕（肤色 3×2 + 后发 4 + 闭眼线——眼帘合拢无瞳）
+    const hx = px + 3 * hd - (hd > 0 ? 1 : 0);
     ctx.fillStyle = hairCol;
-    ctx.fillRect(hxm, y + 1, 2, 1);
+    ctx.fillRect(hx - (hd > 0 ? 2 : 0), py - 1, 4, 1);
     ctx.fillStyle = rgb(skin);
-    ctx.fillRect(hxm, y + 2, 2, 1);
+    ctx.fillRect(hx, py, 3, 2);
     ctx.fillStyle = '#2a2118';
-    ctx.fillRect(hxm + (hd > 0 ? 0 : 1), y + 2, 1, 1); // 闭眼线
+    ctx.fillRect(hx + (hd > 0 ? 0 : 2), py, 1, 1); // 闭眼线
     // zZ 气泡：Z 形三点随相位上浮（睡得越香飘越高）
     const zp = (t >> 3) & 3;
     ctx.fillStyle = 'rgba(232,238,255,0.85)';
-    ctx.fillRect(hxm + 1, y - 1 - zp, 1, 1);
-    ctx.fillRect(hxm + 2, y - zp, 1, 1);
-    ctx.fillRect(hxm + 3, y - 1 - zp, 1, 1);
+    ctx.fillRect(hx + 2, py - 2 - zp, 1, 1);
+    ctx.fillRect(hx + 3, py - 1 - zp, 1, 1);
+    ctx.fillRect(hx + 4, py - 2 - zp, 1, 1);
     return;
   }
 
@@ -449,425 +543,287 @@ export function drawPerson(ctx: CanvasRenderingContext2D, u: Unit, civColor: [nu
     return;
   }
 
-  // ---- 巨型特质：整身放大一号（头 3 宽/躯干 3 宽/加高一格） ----
-  if (u.trait === 'giant') {
-    const gy = py - bob;
-    // 阴影
-    ctx.fillStyle = 'rgba(0,0,0,0.3)';
-    ctx.fillRect(px - 2, gy + 3, 5, 1);
-    // 披风背饰层（身后最先画）
-    paintCape(ctx, u, px, gy, f, isMoving, t, true);
-    // 头 3x2 + 发
-    ctx.fillStyle = hairCol;
-    ctx.fillRect(px - 1, gy - 4, 3, 1);
-    ctx.fillStyle = rgb(skin);
-    ctx.fillRect(px - 1, gy - 3, 3, 2);
-    ctx.fillStyle = '#14100c';
-    ctx.fillRect(px + (u.flip ? -2 : 1), gy - 3, 1, 1);
-    // —— 涌现亚种特征（vis）：巨躯同适用 —— 与精绘档同口径（ears 排除 ELF/哥布林专属耳防双绘；
-    // horns/crest 遇装备盔让位——盔外悬装饰同占头顶外圈行）：巨躯不是特征黑洞，血统标记远观同样可见
-    const fullCover = u.hlm === 'knight_helm' || u.hlm === 'warlock_hood' || u.hlm === 'skull_mask';
-    if (vis) {
-      if (vis.ears === 2 && !fullCover && race !== R.ELF && !goblin) {
-        ctx.fillStyle = rgb(skin);
-        ctx.fillRect(px - 2, gy - 4, 1, 2); // 竖耳贴头侧（发行+脸上行；巨头 3 宽耳外扩一位）
-        ctx.fillRect(px + 2, gy - 4, 1, 2);
-      } else if (vis.ears === 1 && !fullCover && race !== R.ELF && !goblin) {
-        ctx.fillStyle = rgb(skin);
-        ctx.fillRect(px - 2, gy - 3, 1, 1); // 短耳（脸行）
-        ctx.fillRect(px + 2, gy - 3, 1, 1);
-      }
-      if (vis.horns >= 1 && !u.hlm) {
-        ctx.fillStyle = shiftColor('#e8dcc8', vis, -0.08);
-        ctx.fillRect(px - 1, gy - 5, 1, 1); // 头角：发上一行（单角左列；装备盔外悬同圈行，戴盔让位）
-        if (vis.horns >= 2) ctx.fillRect(px + 1, gy - 5, 1, 1);
-      }
-      if (vis.crest && !u.hlm) {
-        ctx.fillStyle = shiftColor('#cf3f2e', vis, 0.1);
-        ctx.fillRect(px - 1, gy - 5, 3, 1); // 巨冠：3 宽配巨头形制
-      }
-      if (vis.glow) {
-        ctx.fillStyle = '#7df9ff';
-        ctx.fillRect(px + (u.flip ? -2 : 1), gy - 3, 1, 1); // 荧光瞳（全覆盔罩脸时被面甲覆盖）
-      }
-      if (vis.spikes) {
-        ctx.fillStyle = shiftColor('#3a342c', vis, 0.02);
-        ctx.fillRect(px + (u.flip ? 2 : -2), gy - 2, 1, 2); // 背棘：肩后竖棘（背侧与瞳反向：朝右背左列）
-      }
-      if (vis.mane) {
-        ctx.fillStyle = hairCol;
-        ctx.fillRect(px + (u.flip ? 1 : -1), gy - 4, 1, 2); // 鬃毛：颈后蓬起（巨头背半列）
-      }
-      if (vis.tail >= 1) {
-        ctx.fillStyle = rgb(skin);
-        const wag = ((t >> 3) & 1) === 1 ? -1 : 0;
-        ctx.fillRect(px + (u.flip ? 2 : -2), gy + 1, 1, 1); // 尾根（巨腿外侧背列）
-        if (vis.tail >= 2) ctx.fillRect(px + (u.flip ? 3 : -3), gy + 1 + wag, 1, 1); // 尾梢摆动
-      }
-    }
-    // 头盔装备层（巨盔：压发而绘——帽檐压耳如压发，半开盔下竖耳下半仍自盔缘露出）
-    paintHelmet(ctx, u, px, gy - 4, gy - 3, f, t, true);
-    // 躯干 3x2 + 巨臂
-    ctx.fillStyle = u.hurt > 0 ? '#ff3b30' : rgb(cloth);
-    ctx.fillRect(px - 1, gy - 1, 3, 2);
-    ctx.fillStyle = rgb(skin);
-    ctx.fillRect(px - 3, gy - 1, 1, 2);
-    ctx.fillRect(px + 2, gy - 1, 1, 2);
-    // 胸甲片（宽甲 3 版：形制分层）
-    paintArmorPlate(ctx, u, px, gy, f, t, 3);
-    // 涌现条纹（vis.pattern）：躯干竖纹/红斑——甲后绘制与标准身形同层序
-    if (vis?.pattern === 1) {
-      ctx.fillStyle = shiftColor('#3a342c', vis, 0.02);
-      ctx.fillRect(px, gy - 1, 1, 2);
-    } else if (vis?.pattern === 2) {
-      ctx.fillStyle = shiftColor('#cf3f2e', vis, 0.05);
-      ctx.fillRect(px, gy, 1, 1);
-    }
-    // 盾牌副手层（巨盾）
-    paintShield(ctx, u, px, gy, f, t, true);
-    // 双腿跨步
-    ctx.fillStyle = rgb(pants);
-    if (step === 1) {
-      ctx.fillRect(px - 1, gy + 1, 1, 2);
-      ctx.fillRect(px + 1, gy + 1, 1, 1);
-    } else {
-      ctx.fillRect(px - 1, gy + 1, 1, 1);
-      ctx.fillRect(px + 1, gy + 1, 1, 2);
-    }
-    // 装备靴（巨躯）：覆盖脚位随步态
-    if (u.bts) {
-      ctx.fillStyle = BOOTS_LOOK[u.bts] ?? '#3a2c1c';
-      if (step === 1) {
-        ctx.fillRect(px - 1, gy + 2, 1, 1);
-        ctx.fillRect(px + 1, gy + 1, 1, 1);
-      } else {
-        ctx.fillRect(px - 1, gy + 1, 1, 1);
-        ctx.fillRect(px + 1, gy + 2, 1, 1);
-      }
-    }
-    // 武器：3px 长剑（攻击时举过头顶）/ 火枪（水平枪身 + 射击时枪口爆闪）/ 相位光束枪（能量槽发光）
-    if (u.wep === 'musket' || u.wep === 'rifle' || u.wep === 'laser_rifle') {
-      const fut = u.wep === 'laser_rifle';
-      ctx.fillStyle = fut ? '#1d2b36' : u.wep === 'rifle' ? '#3a3f4a' : '#4a4038';
-      ctx.fillRect(px + 2 * f, gy - 2, 3, 1); // 枪管（指向面朝方向）
-      ctx.fillStyle = fut ? '#2e4456' : '#6e4a2b';
-      ctx.fillRect(px + f, gy - 2, 1, 1); // 枪托/握把
-      if (fut) {
-        // 能量槽：枪管中段青色发光 2px（呼吸闪烁）
-        const glow = ((t >> 3) & 1) === 1 ? '#7df9ff' : '#3ec6d8';
-        ctx.fillStyle = glow;
-        ctx.fillRect(px + 3 * f, gy - 2, 1, 1);
-      }
-      if ((u.atk ?? 0) > 0) {
-        // 枪口爆闪：常规火药黄白 / 未来相色光束尖
-        ctx.fillStyle = fut ? '#a5f3fc' : '#fff3c4';
-        ctx.fillRect(px + 5 * f, gy - 2, 1, 1);
-        if (fut) {
-          ctx.fillStyle = '#22d3ee';
-          ctx.fillRect(px + 6 * f, gy - 2, 1, 1);
-        }
-      }
-    } else if (u.wep) {
-      const art = ITEM_DEFS[u.wep]?.art;
-      if (art === 'bow') {
-        paintBow(ctx, px, gy - 1, f, (u.atk ?? 0) > 0);
-      } else if (art === 'staff') {
-        paintStaff(ctx, u, px, gy - 1, f, t);
-      } else if (art === 'axe') {
-        paintAxe(ctx, px, gy - 1, f, (u.atk ?? 0) > 0);
-      } else {
-        ctx.fillStyle = u.wep === 'sword3' ? '#ffd93d' : u.wep === 'sword2' ? '#e8e8e8' : '#9a8f7a';
-        if ((u.atk ?? 0) > 0) ctx.fillRect(px + 2 * f, gy - 4, 1, 3);
-        else ctx.fillRect(px + 2 * f, gy - 2, 1, 3);
-      }
-    } else {
-      // 制式军械（时代深化）：无拾取武器时按文明军备等级佩发制式武器
-      paintStandardArms(ctx, px, gy - 2, f, t, armLv, (u.atk ?? 0) > 0);
-    }
-    // 巨躯戒指：持械侧臂末端宝石点
-    paintRing(ctx, u, px + 2 * f, gy, t);
-  } else {
-    // ---- 常规身形（总高 6px：头2 躯干2 腿2；哥布林矮一号） ----
-    const hY = goblin ? y + 1 : y; // 哥布林整体压低 1px
-    ctx.fillStyle = 'rgba(0,0,0,0.28)';
-    ctx.fillRect(px - 1, y + 3, 3, 1);
-    // 披风背饰层（身后最先画：披在背上，被躯干/手臂覆盖正面轮廓）
-    paintCape(ctx, u, px, hY, f, isMoving, t);
-    // 双腿：交替跨步（一条全长一条收起）
-    ctx.fillStyle = rgb(pants);
-    const legH = goblin ? 1 : 2;
-    if (isMoving) {
-      if (step === 1) {
-        ctx.fillRect(px - 1, y + 1 + (goblin ? 1 : 0), 1, legH);
-        ctx.fillRect(px, y + 2 + (goblin ? 1 : 0), 1, 1);
-      } else {
-        ctx.fillRect(px - 1, y + 2 + (goblin ? 1 : 0), 1, 1);
-        ctx.fillRect(px, y + 1 + (goblin ? 1 : 0), 1, legH);
-      }
-    } else {
-      ctx.fillRect(px - 1, y + 1 + (goblin ? 1 : 0), 1, legH);
-      ctx.fillRect(px, y + 1 + (goblin ? 1 : 0), 1, legH);
-    }
-    // 装备靴：覆盖脚位（步态随腿——长腿脚/短腿脚）
-    if (u.bts) {
-      ctx.fillStyle = BOOTS_LOOK[u.bts] ?? '#3a2c1c';
-      if (isMoving) {
-        if (step === 1) {
-          ctx.fillRect(px - 1, y + legH + (goblin ? 1 : 0), 1, 1);
-          ctx.fillRect(px, y + 2 + (goblin ? 1 : 0), 1, 1);
-        } else {
-          ctx.fillRect(px - 1, y + 2 + (goblin ? 1 : 0), 1, 1);
-          ctx.fillRect(px, y + legH + (goblin ? 1 : 0), 1, 1);
-        }
-      } else {
-        ctx.fillRect(px - 1, y + legH + (goblin ? 1 : 0), 1, 1);
-        ctx.fillRect(px, y + legH + (goblin ? 1 : 0), 1, 1);
-      }
-    }
-    // 躯干（2x2；矮人/壮硕亚种/硕大体型加宽 3）
-    const torsoW = race === R.DWARF || (vis?.bulk ?? 0) >= 0.62 || (vis?.size ?? 0) >= 1.25 ? 3 : 2;
-    const tx = race === R.DWARF ? px - 1 : px - 1;
-    ctx.fillStyle = u.hurt > 0 ? '#ff3b30' : rgb(cloth);
-    ctx.fillRect(tx, hY - 1, torsoW, 2);
-    // 护甲：胸前甲片（17 种甲形制分层：底色 + 前缘细节点 + 流光呼吸）
-    paintArmorPlate(ctx, u, px, hY, f, t, torsoW);
-    // 制式甲胄（时代深化）：无拾取护甲时按文明军备等级佩发（青铜鳞/锁环/板钢/军装/动力甲）
-    if (!u.arm && armLv >= 2) paintStandardArmor(ctx, px, hY, f, t, armLv);
-    // 护符：胸前坠点（挂衣/甲外）
-    paintAmulet(ctx, u, px, hY, t);
-    // 双臂：反相摆动（僵尸双臂前伸平举）
-    ctx.fillStyle = rgb(skin);
-    if (zombie) {
-      ctx.fillRect(px + (f > 0 ? 1 : -2), hY - 2, 2, 1);
-    } else if ((u.atk ?? 0) > 0) {
-      // 攻击：持械臂高举
-      ctx.fillRect(px + 2 * f, hY - 3, 1, 2);
-      ctx.fillRect(px - 2 * f + (f > 0 ? 1 : 0), hY - 1, 1, 2);
-    } else if (isMoving) {
-      if (step === 1) {
-        ctx.fillRect(px - 2, hY - 1, 1, 1);
-        ctx.fillRect(px + 1, hY, 1, 2);
-      } else {
-        ctx.fillRect(px - 2, hY, 1, 2);
-        ctx.fillRect(px + 1, hY - 1, 1, 1);
-      }
-    } else {
-      ctx.fillRect(px - 2, hY - 1, 1, 2);
-      ctx.fillRect(px + 1, hY - 1, 1, 2);
-    }
-    // 盾牌副手层：挂于身侧；接敌举盾前护（盾墙朝向敌阵）
-    paintShield(ctx, u, px, hY, f, t);
-    // 头 2x2 + 发
-    ctx.fillStyle = hairCol;
-    ctx.fillRect(px - 1, hY - 3, 2, 1);
-    ctx.fillStyle = rgb(skin);
-    ctx.fillRect(px - 1, hY - 2, 2, 2);
-    // 瞳孔（朝向前方一格）
-    ctx.fillStyle = race === R.ORC || race === R.GOBLIN ? '#cf3f2e' : race === R.LIZARD ? '#ffd93d' : '#14100c';
-    ctx.fillRect(px + (f > 0 ? 0 : -1), hY - 2, 1, 1);
+  // ---- #102 半单位身形（文明七杰 + 僵尸/涌现人形共用底座）：13×14 艺术 px ----
+  // docs 方案 1.1A 官方实测：WorldBox 人形 13×13 ≈ 1.6 格高；1 艺术 px = 0.5 用户单位。
+  // 网格行位：y−12 描边顶 / y−11..−10 发 / y−9 额 / y−8 脸+眼(对称 E) / y−7 下巴 / y−6 颈 /
+  // y−5 肩+臂 / y−4 臂+衣 / y−3 衣摆 / y−2 裤；腿 2 行（y−1..y0）+ 靴行（y+1）网格下直绘。
+  // 巨人/侏儒/幼年/受击挤压 = render.ts drawUnit 层外层 wc.scale（缓存 key giant 位安全超集）。
+  {
     // 全覆式盔（骑士/术士/骷髅）接管脸与耳位——尖耳/大耳被盔壳遮住
     const fullCover = u.hlm === 'knight_helm' || u.hlm === 'warlock_hood' || u.hlm === 'skull_mask';
-    // —— 种族特征 ——
+    // —— 网格字母配色：受击整身红闪（描边保留）/ 染疫肤衣绿偏（发色不染——疫病中种族仍可辨）——
+    const hurt = u.hurt > 0;
+    const clothStr = hurt ? PAL.hurt : u.infected ? rgb(mix(cloth, INFECTED_RGB, 0.5)) : rgb(cloth);
+    const pantsStr = hurt ? PAL.hurtDeep : u.infected ? rgb(mix(pants, INFECTED_RGB, 0.5)) : rgb(pants);
+    const skinStr = hurt ? PAL.hurtLight : u.infected ? rgb(mix(skin, INFECTED_RGB, 0.65)) : rgb(skin);
+    const hairStr = hurt ? PAL.hurtDeep : hairCol;
+    const eyeStr = hurt ? PAL.eyeLight
+      : vis?.glow ? '#7df9ff'
+      : race === R.ORC || goblin || race === R.BANDIT ? PAL.hurtDeep
+      : race === R.LIZARD ? PAL.gold : PAL.inkDeep;
+    // 地面阴影（脚底行，bob/呼吸不再牵动影——影恒贴地）
+    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    ctx.fillRect(px - 3, py + 2, 6, 1);
+    // 披风背饰层（身后最先画：披在背上，被躯干轮廓压住正面）
+    paintCape(ctx, u, px, y, f, isMoving, t);
+    // 本体网格（宽体：矮人厚甲族 + 涌现 bulk/size 基因）
+    const wideBody = race === R.DWARF || (vis ? (vis.bulk ?? 0) >= 0.62 || (vis.size ?? 0) >= 1.25 : false);
+    const grid = wideBody
+      ? (u.flip ? PERSON_GRID_WIDE_M : PERSON_GRID_WIDE)
+      : (u.flip ? PERSON_GRID_M : PERSON_GRID);
+    stampGrid(ctx, grid, px - 6, y - 12, {
+      K: PAL.outline, H: hairStr, S: skinStr, E: eyeStr, T: clothStr, P: pantsStr, A: skinStr,
+    });
+    // 僵尸：双臂前伸平举（腐臂盖过网格臂——经典僵尸步）
+    if (zombie) {
+      ctx.fillStyle = skinStr;
+      ctx.fillRect(px + (f > 0 ? 2 : -5), y - 4, 3, 1);
+    }
+    // —— 种族特征（#102 新头形坐标：发行 y−11 / 额 y−9 / 脸底 y−8 / 肩 y−5）——
     if (race === R.ELF && !fullCover) {
-      // 精灵尖耳
-      ctx.fillStyle = rgb(skin);
-      ctx.fillRect(px - 2, hY - 2, 1, 1);
-      ctx.fillRect(px + 1, hY - 2, 1, 1);
-    } else if (race === R.DWARF && !u.hlm) {
-      // 矮人：钢盔（未戴装备盔时） + 浓须盖胸
-      ctx.fillStyle = '#c0c6cc';
-      ctx.fillRect(px - 1, hY - 3, 2, 1);
-      ctx.fillStyle = u.hurt > 0 ? '#ff6b5e' : '#c96a15';
-      ctx.fillRect(px - 1, hY - 1, 2, 1);
-    } else if (race === R.ORC) {
-      // 兽人：獠牙自颌下支出
-      ctx.fillStyle = '#f2ead8';
-      ctx.fillRect(px - 1, hY, 1, 1);
-      ctx.fillRect(px + 1, hY, 1, 1);
-    } else if (race === R.BANDIT && !u.hlm) {
-      // 强盗：兜帽罩头（露一眼孔）；戴了装备盔则盔代帽
-      ctx.fillStyle = '#3a342c';
-      ctx.fillRect(px - 1, hY - 3, 2, 3);
-      ctx.fillStyle = '#cf3f2e';
-      ctx.fillRect(px + (f > 0 ? 0 : -1), hY - 2, 1, 1);
-    } else if (race === R.LIZARD) {
-      // 蜥蜴人：头冠（未戴盔时） + 吻部前伸 + 身后摆尾
+      // 精灵尖耳：额行头侧 1×2 尖出
+      ctx.fillStyle = skinStr;
+      ctx.fillRect(px - 4, y - 9, 1, 2);
+      ctx.fillRect(px + 4, y - 9, 1, 2);
+    } else if (race === R.DWARF) {
+      // 矮人：钢帽（未戴装备盔时）+ 浓须（颌角两撇 + 胸前长须盖颈；眼居中不被须掩）
       if (!u.hlm) {
-        ctx.fillStyle = '#2c5e24';
-        ctx.fillRect(px - 1, hY - 3, 2, 1);
+        ctx.fillStyle = PAL.steelCap;
+        ctx.fillRect(px - 2, y - 12, 5, 2);
+        ctx.fillStyle = '#9aa8b4';
+        ctx.fillRect(px - 2, y - 11, 5, 1);
       }
-      ctx.fillStyle = rgb(skin);
-      ctx.fillRect(px + 2 * f, hY - 2, 1, 1);
-      ctx.fillStyle = '#2c5e24';
+      ctx.fillStyle = hurt ? PAL.hurtLight : PAL.beard;
+      ctx.fillRect(px - 3, y - 8, 1, 1);
+      ctx.fillRect(px + 3, y - 8, 1, 1);
+      ctx.fillRect(px - 2, y - 7, 5, 3);
+    } else if (race === R.ORC) {
+      // 兽人：獠牙自脸底两角上支出（眼居中让位）
+      ctx.fillStyle = PAL.tusk;
+      ctx.fillRect(px - 3, y - 8, 1, 1);
+      ctx.fillRect(px + 3, y - 8, 1, 1);
+    } else if (race === R.BANDIT && !u.hlm) {
+      // 强盗：兜帽罩头（盖顶/发/额三行，露眼行；戴了装备盔则盔代帽）
+      ctx.fillStyle = PAL.hood;
+      ctx.fillRect(px - 3, y - 12, 7, 4);
+      ctx.fillStyle = '#24201a';
+      ctx.fillRect(px - 3, y - 9, 7, 1);
+    } else if (race === R.LIZARD) {
+      // 蜥蜴人：吻部前伸（头轮廓外 2px）+ 身后摆尾（头冠 = 发行映射苔绿）
+      ctx.fillStyle = skinStr;
+      ctx.fillRect(px + 4 * f, y - 8, 2, 1);
       const tailUp = ((t >> 3) & 1) === 1;
-      ctx.fillRect(px - 2 * f, hY + 1, 1, 1);
-      ctx.fillRect(px - 3 * f, tailUp ? hY : hY + 1, 1, 1);
+      ctx.fillStyle = hurt ? PAL.hurt : skinStr;
+      ctx.fillRect(px - 4 * f, y - 2, 1, 2);
+      ctx.fillRect(px - 5 * f, tailUp ? y - 3 : y - 2, 1, 2);
     } else if (goblin && !fullCover) {
-      // 哥布林：横向大耳
-      ctx.fillStyle = rgb(skin);
-      ctx.fillRect(px - 2, hY - 2, 1, 1);
-      ctx.fillRect(px + 1, hY - 2, 1, 1);
+      // 哥布林：横向大耳（3 宽，额行外张）
+      ctx.fillStyle = skinStr;
+      ctx.fillRect(px - 6, y - 9, 3, 1);
+      ctx.fillRect(px + 4, y - 9, 3, 1);
     } else if (vis) {
-      // v3 涌现亚种标记：尖耳/头角/荧光瞳/头冠/条纹 —— 血统写在脸上（头角/头冠被装备盔遮住）
-      // —— 涌现附器（背棘/鬃毛/尾）：巨兽同款基因的凡人表达，肩颈臀件与盔无涉 ——
+      // v3 涌现亚种标记（#102 新坐标）：尖耳/头角/荧光瞳/头冠/条纹 —— 血统写在脸上
       if (vis.spikes) {
         ctx.fillStyle = shiftColor('#3a342c', vis, 0.02);
-        ctx.fillRect(px - 2 * f, hY - 2, 1, 2); // 背棘：肩后竖棘（竖耳共现时被耳覆盖，耳优先）
+        ctx.fillRect(px - 3 * f, y - 4, 1, 2); // 背棘：肩后竖棘
       }
       if (vis.mane) {
         ctx.fillStyle = hairCol;
-        ctx.fillRect(px + (f > 0 ? -1 : 0), hY - 3, 1, 2); // 鬃毛：颈后蓬起（发色同源，自发行垂至脸侧）
+        ctx.fillRect(px - 3 * f, y - 11, 1, 3); // 鬃毛：脑后蓬起（发行至额行）
       }
       if (vis.tail >= 1) {
-        ctx.fillStyle = rgb(skin);
+        ctx.fillStyle = skinStr;
         const wag = ((t >> 3) & 1) === 1 ? -1 : 0;
-        ctx.fillRect(px - 2 * f, hY + 1, 1, 1); // 尾根（臀后，与蜥蜴尾同区但蜥蜴走专属分支不共现）
-        if (vis.tail >= 2) ctx.fillRect(px - 3 * f, hY + 1 + wag, 1, 1); // 尾梢摆动
+        ctx.fillRect(px - 4 * f, y - 2, 1, 2); // 尾根（臀后）
+        if (vis.tail >= 2) ctx.fillRect(px - 5 * f, y - 2 + wag, 1, 2); // 尾梢摆动
       }
       if (vis.ears === 2 && !fullCover) {
-        ctx.fillStyle = rgb(skin);
-        ctx.fillRect(px - 2, hY - 3, 1, 2);
-        ctx.fillRect(px + 1, hY - 3, 1, 2);
+        ctx.fillStyle = skinStr;
+        ctx.fillRect(px - 4, y - 10, 1, 2);
+        ctx.fillRect(px + 4, y - 10, 1, 2);
       } else if (vis.ears === 1 && !fullCover) {
-        ctx.fillStyle = rgb(skin);
-        ctx.fillRect(px - 2, hY - 2, 1, 1);
-        ctx.fillRect(px + 1, hY - 2, 1, 1);
+        ctx.fillStyle = skinStr;
+        ctx.fillRect(px - 4, y - 9, 1, 1);
+        ctx.fillRect(px + 4, y - 9, 1, 1);
       }
       if (vis.horns >= 1 && !u.hlm) {
         ctx.fillStyle = shiftColor('#e8dcc8', vis, -0.08);
-        ctx.fillRect(px - 1, hY - 4, 1, 1);
-        if (vis.horns >= 2) ctx.fillRect(px, hY - 4, 1, 1);
+        ctx.fillRect(px - 2, y - 14, 1, 2);
+        if (vis.horns >= 2) ctx.fillRect(px + 2, y - 14, 1, 2);
       }
       if (vis.crest && !u.hlm) {
         ctx.fillStyle = shiftColor('#cf3f2e', vis, 0.1);
-        ctx.fillRect(px - 1, hY - 4, 2, 1);
-      }
-      if (vis.glow) {
-        ctx.fillStyle = '#7df9ff';
-        ctx.fillRect(px + (f > 0 ? 0 : -1), hY - 2, 1, 1);
+        ctx.fillRect(px - 2, y - 14, 5, 1);
       }
       if (vis.pattern === 1) {
-        // 条纹：躯干竖纹
         ctx.fillStyle = shiftColor('#3a342c', vis, 0.02);
-        ctx.fillRect(px, hY - 1, 1, 2);
+        ctx.fillRect(px, y - 4, 1, 2); // 条纹：躯干竖纹
       } else if (vis.pattern === 2) {
         ctx.fillStyle = shiftColor('#cf3f2e', vis, 0.05);
-        ctx.fillRect(px, hY, 1, 1);
+        ctx.fillRect(px + 1, y - 3, 1, 1); // 红斑
       }
     }
-    // 头盔装备层：压发而绘（在头脸/种族特征之后 —— 盔壳遮住发型与头饰）
-    paintHelmet(ctx, u, px, hY - 3, hY - 2, f, t);
-    // 武器：按形制分绘（火枪族枪管+枪口焰 / 弓 C 形弓臂搭箭 / 法杖顶珠 / 斧刃 / 刃械）
+    // —— 双腿 2 帧步态（腿 2 宽 × 2 高，y−1..y0；哥布林 1 行短腿）—— 后蹬/前跨随相位交替 ——
+    const legH = goblin ? 1 : 2;
+    const legs: Array<[number, number]> = isMoving
+      ? (legH === 1
+        ? (step === 1 ? [[px - 3, 1], [px + 1, 1]] : [[px - 2, 1], [px + 2, 1]]) // 哥布林碎步：错位交替（两相均异于站立）
+        : (step === 1 ? [[px - 3, legH], [px + 2, 1]] : [[px - 2, 1], [px + 1, legH]]))
+      : [[px - 2, legH], [px + 1, legH]];
+    ctx.fillStyle = pantsStr;
+    for (const [lx, lh] of legs) ctx.fillRect(lx, y - 1, 2, lh);
+    // 装备靴：脚位覆盖（形制色；无靴默认革靴）
+    ctx.fillStyle = hurt ? PAL.hurtDeep : u.bts ? BOOTS_LOOK[u.bts] ?? PAL.boot : PAL.boot;
+    for (const [lx, lh] of legs) ctx.fillRect(lx, y - 1 + lh, 2, 1);
+    // 攻击举臂提示（持械臂高举——武器随之上扬；僵尸保持平举臂）
+    if ((u.atk ?? 0) > 0 && !zombie) {
+      ctx.fillStyle = skinStr;
+      ctx.fillRect(px + 4 * f, y - 7, 2, 1);
+    }
+    // 胸甲片：肩行起三行 5 宽
+    paintArmorPlate(ctx, u, px, y - 5, f, t);
+    // 制式甲胄（时代深化）：无拾取护甲时按文明军备等级佩发
+    if (!u.arm && armLv >= 2) paintStandardArmor(ctx, px, y - 5, f, t, armLv);
+    // 护符：上胸挂坠 + 挂绳双肩点
+    paintAmulet(ctx, u, px, y - 4, t, px - 2, y - 6);
+    // 盾牌副手层：挂于面朝反侧身位；接敌举盾前护（盾墙朝向敌阵）
+    paintShield(ctx, u, px, y, f, t);
+    // 头盔装备层：压发而绘（headTop=发行 y−12 / faceTop=眼行 y−8）
+    paintHelmet(ctx, u, px, y - 12, y - 8, f, t);
+    // 武器：按形制分绘（手位 = 网格前臂 (px+3f, y−4)）
     if (u.wep === 'musket' || u.wep === 'rifle' || u.wep === 'laser_rifle') {
       const fut = u.wep === 'laser_rifle';
       ctx.fillStyle = fut ? '#1d2b36' : u.wep === 'rifle' ? '#3a3f4a' : '#4a4038';
-      ctx.fillRect(px + 2 * f, hY - 2, 3, 1); // 枪管
+      ctx.fillRect(px + 3 * f, y - 4, 6, 1); // 枪管
       ctx.fillStyle = fut ? '#2e4456' : '#6e4a2b';
-      ctx.fillRect(px + f, hY - 2, 1, 1); // 枪托/握把
+      ctx.fillRect(px + 2 * f, y - 4, 1, 2); // 枪托/握把
       if (fut) {
         // 能量槽：枪管中段青色发光（呼吸闪烁）
         const glow = ((t >> 3) & 1) === 1 ? '#7df9ff' : '#3ec6d8';
         ctx.fillStyle = glow;
-        ctx.fillRect(px + 3 * f, hY - 2, 1, 1);
-        // 能量护盾佩戴者：身后淡青光晕 1px
+        ctx.fillRect(px + 5 * f, y - 4, 1, 1);
+        // 能量护盾佩戴者：身后淡青光晕
         if (u.arm === 'energy_shield') {
           ctx.fillStyle = ((t >> 2) & 1) === 1 ? 'rgba(125,249,255,0.75)' : 'rgba(62,198,216,0.4)';
-          ctx.fillRect(px - 2 * f, hY - 2, 1, 3);
+          ctx.fillRect(px - 4 * f, y - 5, 1, 5);
         }
       }
       if ((u.atk ?? 0) > 0) {
         if (fut) {
           // 相位光束：枪口两段渐退青色光束尖
           ctx.fillStyle = '#22d3ee';
-          ctx.fillRect(px + 5 * f, hY - 2, 1, 1);
+          ctx.fillRect(px + 9 * f, y - 4, 1, 1);
           ctx.fillStyle = '#a5f3fc';
-          ctx.fillRect(px + 4 * f, hY - 2, 1, 1);
+          ctx.fillRect(px + 8 * f, y - 4, 1, 1);
           ctx.fillStyle = '#ffffff';
-          ctx.fillRect(px + 3 * f, hY - 2, 1, 1);
+          ctx.fillRect(px + 7 * f, y - 4, 1, 1);
         } else {
           ctx.fillStyle = '#ffd93d';
-          ctx.fillRect(px + 5 * f, hY - 2, 1, 1); // 枪口焰
+          ctx.fillRect(px + 9 * f, y - 4, 1, 1); // 枪口焰
           ctx.fillStyle = '#fff3c4';
-          ctx.fillRect(px + 4 * f, hY - 2, 1, 1);
+          ctx.fillRect(px + 8 * f, y - 4, 1, 1);
         }
       }
     } else if (u.wep) {
       const art = ITEM_DEFS[u.wep]?.art;
       if (art === 'bow') {
-        paintBow(ctx, px, hY, f, (u.atk ?? 0) > 0);
+        paintBow(ctx, px, y - 2, f, (u.atk ?? 0) > 0);
       } else if (art === 'staff') {
-        paintStaff(ctx, u, px, hY, f, t);
+        paintStaff(ctx, u, px, y - 2, f, t);
       } else if (art === 'axe') {
-        paintAxe(ctx, px, hY, f, (u.atk ?? 0) > 0);
+        paintAxe(ctx, px, y - 2, f, (u.atk ?? 0) > 0);
       } else {
         // 刃械：体侧佩械（攻击时前挥 + 白刃光）
         ctx.fillStyle = u.wep === 'sword3' ? '#ffd93d' : u.wep === 'sword2' ? '#e8e8e8' : '#9a8f7a';
         if ((u.atk ?? 0) > 0) {
-          ctx.fillRect(px + 2 * f, hY - 3, 1, 2);
+          ctx.fillRect(px + 4 * f, y - 7, 1, 3);
           ctx.fillStyle = '#ffffff';
-          ctx.fillRect(px + 3 * f, hY - 2, 1, 1);
+          ctx.fillRect(px + 5 * f, y - 7, 1, 1);
         } else {
-          ctx.fillRect(px + 2 * f, hY - 2, 1, 2);
+          ctx.fillRect(px + 3 * f, y - 5, 1, 4);
         }
       }
     } else if (armLv > 0) {
       // 制式军械（时代深化）：无拾取武器时按文明军备等级佩发制式武器
-      paintStandardArms(ctx, px, hY - 2, f, t, armLv, (u.atk ?? 0) > 0);
+      paintStandardArms(ctx, px, y - 4, f, t, armLv, (u.atk ?? 0) > 0);
     }
-    // 装备戒指：持械手宝石点（攻击时画高举手底；垂持时画握柄位；空手时画前臂手端）
-    if (u.rng) {
-      if ((u.atk ?? 0) > 0) {
-        paintRing(ctx, u, px + 2 * f, hY - 2, t);
-      } else if (u.wep) {
-        paintRing(ctx, u, px + 2 * f, hY - 1, t);
-      } else if (zombie) {
-        paintRing(ctx, u, px + (f > 0 ? 2 : -2), hY - 2, t);
-      } else {
-        const hy = isMoving ? (step === 1 ? hY + 1 : hY - 1) : hY;
-        paintRing(ctx, u, px + 1, hy, t);
-      }
-    }
+    // 装备戒指：前手宝石点（持械手 (px+3f, y−4)）
+    if (u.rng) paintRing(ctx, u, px + 3 * f, y - 4, t);
   }
   // 职业徽标（头顶信物）：一眼可辨的分工（高帽顶起徽标——法师尖帽/王冠不被压住）
+  // #102 半单位新身形：头顶描边行 y−12，徽标基行抬至 y−13（lift 逻辑不变）
+  // #102 数据驱动重制：形状/配色全部取自 JOBS 定义（新增职业零绘制代码），
+  //     修掉旧版 bug（矿工误用贵族紫色、平民/贵族零视觉）；九职全员有信物
   const job = u.job ?? 0;
-  if (u.trait !== 'giant') {
-    const jY = goblin ? y + 1 : y;
+  {
     const lift = hatBadgeLift(u);
-    if (job === 1) {
-      ctx.fillStyle = '#ffd93d';
-      ctx.fillRect(px - 1, jY - 4 - lift, 2, 1);
-    } else if (job === 2) {
-      ctx.fillStyle = u.hurt > 0 ? '#ff6b5e' : '#c0c6cc';
-      ctx.fillRect(px - 1, jY - 4 - lift, 2, 1);
-      ctx.fillStyle = '#cf3f2e';
-      ctx.fillRect(px - 1, jY - 5 - lift, 1, 1);
-    } else if (job === 3) {
-      ctx.fillStyle = '#8a5a2c';
-      ctx.fillRect(px + (u.flip ? -3 : 2), jY - 2, 1, 1);
-      ctx.fillRect(px + (u.flip ? -3 : 2), jY, 1, 1);
-    } else if (job === 4) {
-      ctx.fillStyle = '#ff9b2d';
-      ctx.fillRect(px - 1, jY - 4 - lift, 2, 1);
-    } else if (job === 5) {
-      ctx.fillStyle = '#ffd93d';
-      ctx.fillRect(px + (u.flip ? -2 : 1), jY - 1, 1, 1);
-    } else if (job === 6) {
-      ctx.fillStyle = '#b56cf0';
-      ctx.fillRect(px - 1, jY - 1, 2, 1);
+    const by = y - 13 - lift;
+    const acc = JOBS[job]?.color ?? '#a8a29e'; // 主色 = JOBS.color（数据驱动）
+    switch (job) {
+      case 0: // 平民：肩挑行囊（棕麻绳小包——最含蓄，但放大可见；肩行 y−5）
+        ctx.fillStyle = '#8a6a3c';
+        ctx.fillRect(px + (u.flip ? -4 : 3), y - 5, 1, 3);
+        break;
+      case 1: // 农民：麦穗（黄杠 + 绿芽点）
+        ctx.fillStyle = acc;
+        ctx.fillRect(px - 1, by, 3, 1);
+        ctx.fillStyle = '#6fd66f';
+        ctx.fillRect(px, by - 1, 1, 1);
+        break;
+      case 2: // 战士：小剑（剑刃 + 红柄头）
+        ctx.fillStyle = u.hurt > 0 ? '#ff6b5e' : '#c0c6cc';
+        ctx.fillRect(px - 1, by, 3, 1);
+        ctx.fillStyle = acc;
+        ctx.fillRect(px - 1, by - 1, 1, 1);
+        break;
+      case 3: // 弓手：弓弧（蓝点 + 弦线）
+        ctx.fillStyle = acc;
+        ctx.fillRect(px - 2, by - 1, 1, 1);
+        ctx.fillRect(px, by, 1, 1);
+        ctx.fillRect(px + 2, by - 1, 1, 1);
+        ctx.fillStyle = '#e8e8e8';
+        ctx.fillRect(px - 1, by - 1, 3, 1);
+        break;
+      case 4: // 建筑师：锤头（橙杠 + 木柄点）
+        ctx.fillStyle = acc;
+        ctx.fillRect(px - 1, by, 3, 1);
+        ctx.fillStyle = '#8a5a2c';
+        ctx.fillRect(px, by - 1, 1, 1);
+        break;
+      case 5: // 商人：金币（胸口两枚亮金；胸行 y−4）
+        ctx.fillStyle = acc;
+        ctx.fillRect(px + (u.flip ? -3 : 2), y - 4, 1, 1);
+        ctx.fillStyle = '#ffd93d';
+        ctx.fillRect(px + (u.flip ? -4 : 3), y - 4, 1, 1);
+        break;
+      case 6: // 矿工：镐头（金镐 + 柄）
+        ctx.fillStyle = acc;
+        ctx.fillRect(px - 1, by, 3, 1);
+        ctx.fillStyle = '#7a5a2c';
+        ctx.fillRect(px, by + 1, 1, 1);
+        break;
+      case 7: // 贵族：紫羽饰（羽冠两段）
+        ctx.fillStyle = acc;
+        ctx.fillRect(px - 1, by - 1, 1, 1);
+        ctx.fillStyle = '#d9b8ff';
+        ctx.fillRect(px, by - 1, 1, 2);
+        break;
+      default: // 国王走独立王冠，不在此画
+        break;
     }
   }
   if (u.infected) {
     ctx.fillStyle = '#64c95d';
-    ctx.fillRect(px, y - 4, 1, 1);
+    ctx.fillRect(px, y - 13, 1, 1);
   }
   if (u.hp < u.maxHp * 0.4) {
     ctx.fillStyle = '#cf3f2e';
-    ctx.fillRect(px - 1, y - 5, 3, 1);
+    ctx.fillRect(px - 2, y - 15, 5, 1);
   }
 }
 
 // ---------- 时代深化（v0.76）：骑兵 / 制式军械 / 制式甲胄 / 马鹰机 ----------
-/** 骑兵（2px/tile 基准）：骏马 + 骑手 —— 马体步态/鬃尾/王国色骑装，冲锋扬尘 */
+/** 骑兵（#102 半单位艺术 px）：骏马 16×11 + 骑手 —— 马体步态/鬃尾/王国色骑装，冲锋扬尘 */
 function paintMounted(
   ctx: CanvasRenderingContext2D, u: Unit, px: number, py: number, f: number, t: number,
   civColor: [number, number, number] | null, cloth: [number, number, number],
@@ -876,118 +832,172 @@ function paintMounted(
   const isMoving = u.lx !== undefined && (u.lx !== u.x || u.ly !== u.y);
   const step = isMoving ? ((t >> 2) & 1) : 0;
   const hurt = u.hurt > 0;
+  // #102 多样坐骑：体色三阶取自 MOUNTS（旧档 mount=1 → 战马，无缝兼容）
+  const md = MOUNTS[(u.mount ?? 1) - 1] ?? MOUNTS[0];
+  const BODY = hurt ? '#ff6b5e' : md.body;
+  const BODY_LIT = hurt ? '#ff6b5e' : md.bodyLit;
+  const DARK = md.dark;
   // 地面阴影
   ctx.fillStyle = 'rgba(0,0,0,0.28)';
-  ctx.fillRect(px - 3, py + 3, 7, 1);
-  // —— 马体（身 5x2 + 颈头 + 四腿步态 + 鬃尾）——
-  const hb = step === 1 ? 1 : 0; // 奔跑起伏
+  ctx.fillRect(px - 5, py + 2, 10, 1);
+  // —— 坐骑体（#102 半单位 16×11：身 10×4 + 颈头 + 四腿步态 + 鬃尾；奔跑起伏 1px）——
+  // #102 多样坐骑：体色三阶取自 MOUNTS（旧档 mount=1 → 战马，无缝兼容）
+  const hb = step === 1 ? 1 : 0;
   const hy = py - hb;
-  ctx.fillStyle = hurt ? '#ff6b5e' : '#7a4a26';
-  ctx.fillRect(px - 3, hy + 1, 6, 2); // 马身
-  ctx.fillStyle = hurt ? '#ff6b5e' : '#8a5a32';
-  ctx.fillRect(px - 3, hy + 1, 6, 1); // 背部受光
-  ctx.fillStyle = hurt ? '#ff6b5e' : '#7a4a26';
-  ctx.fillRect(px + 3 * f, hy, 2, 2); // 颈
-  ctx.fillRect(px + 4 * f, hy - 1, 2, 1); // 头（前伸）
-  ctx.fillStyle = '#4a2c18';
-  ctx.fillRect(px + 5 * f, hy - 1, 1, 1); // 鼻
-  ctx.fillRect(px + 3 * f, hy - 1, 1, 1); // 耳
-  // 鬃毛（颈脊深色）
-  ctx.fillStyle = '#3a2415';
-  ctx.fillRect(px + 3 * f, hy, 1, 1);
-  // 尾（臀后甩）
-  ctx.fillStyle = '#3a2415';
-  ctx.fillRect(px - 4 * f - (f > 0 ? 0 : 1), hy + 1, 1, 2);
-  if (step === 1) ctx.fillRect(px - 5 * f - (f > 0 ? 0 : 1), hy + 2, 1, 1);
-  // 四腿（对角步态：两组交替）
-  ctx.fillStyle = '#4a2c18';
+  ctx.fillStyle = BODY;
+  ctx.fillRect(px - 6, hy - 5, 11, 4); // 坐骑身
+  ctx.fillStyle = BODY_LIT;
+  ctx.fillRect(px - 6, hy - 5, 11, 1); // 背部受光
+  ctx.fillStyle = DARK;
+  ctx.fillRect(px - 6, hy - 2, 11, 1); // 腹侧暗部
+  if (md.key === 'camel') {
+    // 沙漠驼：直立长颈 + 小头（不同于马/狼/鹿的前伸颈）
+    ctx.fillStyle = BODY;
+    ctx.fillRect(px + 4 * f, hy - 10, 2, 6); // 直立长颈
+    ctx.fillRect(px + 4 * f, hy - 12, 3, 2); // 头
+    ctx.fillStyle = DARK;
+    ctx.fillRect(px + 6 * f + (f > 0 ? 0 : -1), hy - 12, 1, 1); // 鼻
+    ctx.fillRect(px + 4 * f, hy - 10, 1, 1); // 耳
+  } else {
+    // 马形颈头（战马/座狼/驼鹿共用轮廓）
+    ctx.fillStyle = BODY;
+    ctx.fillRect(px + 4 * f, hy - 7, 3, 3); // 颈
+    ctx.fillRect(px + 5 * f, hy - 9, 4, 2); // 头
+    ctx.fillStyle = DARK;
+    ctx.fillRect(px + 8 * f - (f > 0 ? 0 : 1), hy - 9, 2, 1); // 鼻梁
+  }
+  // #102 种属差异部件：座狼双尖耳 / 驼鹿掌形双叉角（骨白——VLM 可辨性）/ 沙漠驼单小耳（战马原耳形）
+  if (md.key === 'wolf') {
+    ctx.fillStyle = DARK;
+    ctx.fillRect(px + 5 * f, hy - 10, 1, 2);
+    ctx.fillRect(px + 7 * f, hy - 10, 1, 2); // 双尖耳（前后竖立 2 高）
+  } else if (md.key === 'elk') {
+    // 骨白掌形角（对比度对齐 #102 鹿角骨白校准——棕角 VLM 读不出）
+    ctx.fillStyle = '#e8e2d0';
+    ctx.fillRect(px + 3 * f, hy - 12, 1, 3);
+    ctx.fillRect(px + 3 * f, hy - 13, 2, 1);
+    ctx.fillRect(px + 6 * f, hy - 11, 1, 2);
+    ctx.fillRect(px + 6 * f, hy - 12, 2, 1); // 双叉掌角
+  } else if (md.key === 'camel') {
+    // 单小耳已随颈画
+  } else {
+    ctx.fillStyle = DARK;
+    ctx.fillRect(px + 5 * f, hy - 10, 1, 1); // 耳
+  }
+  // 鬃毛（颈脊深色；驼峰属另画）
+  if (md.key !== 'camel') {
+    ctx.fillStyle = DARK;
+    ctx.fillRect(px + 4 * f, hy - 7, 1, 2); // 鬃毛
+    ctx.fillRect(px + 3 * f, hy - 6, 1, 2);
+  }
+  // 尾（臀后甩；座狼平举不垂）
+  ctx.fillStyle = DARK;
+  if (md.key === 'wolf') {
+    ctx.fillRect(px - 7 * f - (f > 0 ? 0 : 1), hy - 4, 3, 1); // 平举狼尾
+  } else {
+    ctx.fillRect(px - 7 * f - (f > 0 ? 0 : 1), hy - 5, 1, 4);
+    if (step === 1) ctx.fillRect(px - 8 * f - (f > 0 ? 0 : 1), hy - 3, 1, 2);
+  }
+  // 四腿（对角步态：两组交替，2 宽蹄）
+  ctx.fillStyle = DARK;
   if (isMoving) {
     if (step === 1) {
-      ctx.fillRect(px - 3, py + 3, 1, 1);
-      ctx.fillRect(px - 1, py + 3, 1, 1);
-      ctx.fillRect(px + 1, py + 2, 1, 2);
-      ctx.fillRect(px + 2, py + 2, 1, 2);
+      ctx.fillRect(px - 5, py - 1, 2, 2);
+      ctx.fillRect(px - 2, py, 2, 1);
+      ctx.fillRect(px + 1, py - 1, 2, 2);
+      ctx.fillRect(px + 4, py, 2, 1);
     } else {
-      ctx.fillRect(px - 3, py + 2, 1, 2);
-      ctx.fillRect(px - 1, py + 2, 1, 2);
-      ctx.fillRect(px + 1, py + 3, 1, 1);
-      ctx.fillRect(px + 2, py + 3, 1, 1);
+      ctx.fillRect(px - 5, py, 2, 1);
+      ctx.fillRect(px - 2, py - 1, 2, 2);
+      ctx.fillRect(px + 1, py, 2, 1);
+      ctx.fillRect(px + 4, py - 1, 2, 2);
     }
   } else {
-    ctx.fillRect(px - 3, py + 3, 1, 1);
-    ctx.fillRect(px - 1, py + 3, 1, 1);
-    ctx.fillRect(px + 1, py + 3, 1, 1);
-    ctx.fillRect(px + 2, py + 3, 1, 1);
+    ctx.fillRect(px - 5, py - 1, 2, 2);
+    ctx.fillRect(px - 2, py - 1, 2, 2);
+    ctx.fillRect(px + 1, py - 1, 2, 2);
+    ctx.fillRect(px + 4, py - 1, 2, 2);
   }
-  // 马鞍毯（王国色：骑手胯下）
+  // 马鞍毯（王国色：骑手胯下；#102 沙漠驼的双峰驮架在鞍毯之上）
   ctx.fillStyle = civColor ? rgb(civColor) : '#a86040';
-  ctx.fillRect(px - 1, hy, 2, 1);
-  // —— 骑手（马上坐姿：腿夹马腹 + 躯干 + 头 + 持械）——
+  ctx.fillRect(px - 2, hy - 6, 4, 2);
+  // #102 沙漠驼：双峰驮架在鞍毯之上（2×3 双峰——剪影级可辨，峰顶受光）
+  if (md.key === 'camel') {
+    ctx.fillStyle = BODY_LIT;
+    ctx.fillRect(px - 3, hy - 7, 2, 3);
+    ctx.fillRect(px + 1, hy - 7, 2, 3); // 双峰
+    ctx.fillStyle = DARK;
+    ctx.fillRect(px - 3, hy - 7, 2, 1);
+    ctx.fillRect(px + 1, hy - 7, 2, 1); // 峰顶暗缘（立体感）
+  }
+  // —— 骑手（马上坐姿：垂腿夹马腹 + 躯干 + 头 + 持械）——
   ctx.fillStyle = rgb(pants);
-  ctx.fillRect(px - f, hy, 1, 2); // 垂腿（马侧）
+  ctx.fillRect(px - 2 * f - (f > 0 ? 0 : 1), hy - 5, 2, 3); // 垂腿（马侧）
   ctx.fillStyle = hurt ? '#ff3b30' : rgb(cloth);
-  ctx.fillRect(px - 1, hy - 2, 2, 2); // 躯干
+  ctx.fillRect(px - 2, hy - 8, 4, 3); // 躯干
   // 制式甲胄（同 drawPerson 口径；与 engine.armamentOf 0-6 同档）
-  if (!u.arm && armLv >= 1) paintStandardArmor(ctx, px, hy - 2, f, t, armLv);
+  if (!u.arm && armLv >= 1) paintStandardArmor(ctx, px, hy - 8, f, t, armLv);
   // 头 + 发 + 瞳
   ctx.fillStyle = hairCol;
-  ctx.fillRect(px - 1, hy - 4, 2, 1);
+  ctx.fillRect(px - 2, hy - 11, 4, 2);
   ctx.fillStyle = rgb(skin);
-  ctx.fillRect(px - 1, hy - 3, 2, 2);
+  ctx.fillRect(px - 2, hy - 10, 4, 2);
   ctx.fillStyle = '#14100c';
-  ctx.fillRect(px + (f > 0 ? 0 : -1), hy - 3, 1, 1);
+  ctx.fillRect(px + (f > 0 ? 1 : -2), hy - 10, 1, 1);
+  ctx.fillStyle = hurt ? PAL.hurtLight : rgb(skin);
+  ctx.fillRect(px - 2, hy - 9, 4, 1); // 下颌
   // 骑枪/骑弓（前倾挟持；armLv≥5 龙骑兵持卡宾枪）
   const atk = (u.atk ?? 0) > 0;
   if (u.wep) {
     // 拾取武器：斜置长杆（骑姿简形）
     const art = ITEM_DEFS[u.wep]?.art;
-    if (art === 'bow') paintBow(ctx, px + 2 * f, hy - 1, f, atk);
-    else if (art === 'staff') paintStaff(ctx, u, px + 2 * f, hy - 1, f, t);
+    if (art === 'bow') paintBow(ctx, px + 3 * f, hy - 6, f, atk);
+    else if (art === 'staff') paintStaff(ctx, u, px + 3 * f, hy - 6, f, t);
     else {
       ctx.fillStyle = u.wep === 'sword3' ? '#ffd93d' : u.wep === 'sword2' ? '#e8e8e8' : '#9a8f7a';
-      ctx.fillRect(atk ? px + 3 * f : px + 2 * f, hy - 2, 1, 3);
+      ctx.fillRect(atk ? px + 4 * f : px + 3 * f, hy - 8, 1, 4);
     }
   } else if (armLv > 0) {
     // 制式骑枪（枪骑兵：斜向前平持；攻击时突刺；armLv 4+ 龙骑兵持卡宾枪）
     const lanceCol = armLv >= 6 ? '#7df9ff' : armLv >= 4 ? '#3a3f4a' : armLv >= 3 ? '#c9d2dc' : armLv >= 2 ? '#9aa2ab' : '#b87333';
     ctx.fillStyle = '#6e4a2b';
-    ctx.fillRect(atk ? px + 2 * f : px + f, hy - 1, 3, 1); // 枪杆（攻击前刺）
+    ctx.fillRect(atk ? px + 3 * f : px + 2 * f, hy - 6, 6, 1); // 枪杆（攻击前刺）
     ctx.fillStyle = lanceCol;
-    ctx.fillRect(atk ? px + 5 * f : px + 4 * f, hy - 1, 1, 1); // 枪尖
+    ctx.fillRect(atk ? px + 9 * f : px + 8 * f, hy - 6, 1, 1); // 枪尖
   }
   // 冲锋扬尘（移动时马蹄后尘）
   if (isMoving && ((t >> 2) & 1) === 0) {
     ctx.fillStyle = 'rgba(180,160,130,0.5)';
-    ctx.fillRect(px - 5 * f - (f > 0 ? 0 : 1), py + 3, 1, 1);
-    ctx.fillRect(px - 6 * f - (f > 0 ? 0 : 1), py + 3, 1, 1);
+    ctx.fillRect(px - 8 * f - (f > 0 ? 0 : 1), py + 1, 2, 1);
+    ctx.fillRect(px - 10 * f - (f > 0 ? 0 : 1), py + 1, 2, 1);
   }
   // 低血量警示
   if (u.hp < u.maxHp * 0.4) {
     ctx.fillStyle = '#cf3f2e';
-    ctx.fillRect(px - 2, py - 6, 5, 1);
+    ctx.fillRect(px - 3, py - 14, 6, 1);
   }
 }
 
-/** 制式军械（时代深化）：无拾取武器的文明单位按军备等级佩发（armLv 0-6，与 engine.armamentOf 同口径）
+/** 制式军械（#102 艺术px 重锚）：无拾取武器的文明单位按军备等级佩发（armLv 0-6，与 engine.armamentOf 同口径）
  *  1 青铜剑 / 2 铁剑 / 3 钢剑 / 4 火枪 / 5 步枪 / 6 激光枪（0 = 徒手不画） */
 function paintStandardArms(ctx: CanvasRenderingContext2D, px: number, gy: number, f: number, t: number, armLv: number, atk: boolean) {
   if (armLv <= 0) return;
   if (armLv <= 3) {
-    // 剑类：青铜 → 铁 → 钢（色阶三段；剑身逐档增长）
+    // 剑类：青铜 → 铁 → 钢（色阶三段；剑身 4-6 高逐档增长）
     const blade = armLv === 1 ? '#b87333' : armLv === 2 ? '#9aa2ab' : '#d3dce6';
-    const len = armLv === 1 ? 2 : armLv === 2 ? 3 : 3;
+    const len = armLv === 1 ? 4 : armLv === 2 ? 5 : 6;
     ctx.fillStyle = '#5c3a1c';
-    ctx.fillRect(px + 2 * f, gy + 2, 1, 1); // 柄
+    ctx.fillRect(px + 3 * f, gy + 1, 1, 2); // 柄
     ctx.fillStyle = blade;
-    if (atk) ctx.fillRect(px + 2 * f, gy - 1, 1, len); // 举起
-    else ctx.fillRect(px + 2 * f, gy, 1, len); // 垂持
+    if (atk) ctx.fillRect(px + 3 * f, gy - 5, 1, len); // 举起
+    else ctx.fillRect(px + 3 * f, gy - 3, 1, len); // 垂持
     if (armLv >= 3) {
       ctx.fillStyle = '#8d959e';
-      ctx.fillRect(px + 2 * f, gy + 1, 1, 1); // 护手（钢剑）
+      ctx.fillRect(px + 3 * f, gy, 1, 1); // 护手（钢剑）
     }
     if (atk) {
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(px + 3 * f, gy - 1, 1, 1); // 挥击白光
+      ctx.fillRect(px + 4 * f, gy - 5, 1, 1); // 挥击白光
     }
   } else {
     // 枪械：火枪 → 步枪 → 激光枪（军备工业化）；超限段（>6）能量色随阶位循环 + 肩部光环
@@ -995,97 +1005,127 @@ function paintStandardArms(ctx: CanvasRenderingContext2D, px: number, gy: number
     const infEra = armLv - 6; // 超限段阶数（0 = 未来军备尚未超越）
     const barrel = fut ? '#1d2b36' : armLv >= 5 ? '#3a3f4a' : '#4a4038';
     ctx.fillStyle = barrel;
-    ctx.fillRect(px + 2 * f, gy + 1, 3, 1); // 枪管
+    ctx.fillRect(px + 3 * f, gy, 6, 1); // 枪管
     ctx.fillStyle = fut ? '#2e4456' : '#6e4a2b';
-    ctx.fillRect(px + f, gy + 1, 1, 1); // 枪托
+    ctx.fillRect(px + 2 * f, gy, 1, 2); // 枪托
     if (fut) {
       const glow = infEra > 0 ? INF_AURA[(infEra - 1) % INF_AURA.length] : ((t >> 3) & 1) === 1 ? '#7df9ff' : '#3ec6d8';
       ctx.fillStyle = glow;
-      ctx.fillRect(px + 3 * f, gy + 1, 1, 1); // 能量槽（超限段：能量色随阶位循环）
+      ctx.fillRect(px + 5 * f, gy, 1, 1); // 能量槽（超限段：能量色随阶位循环）
       if (infEra > 0) {
         // 头顶悬浮光环：超限战士的阶位徽记（呼吸明灭）
         ctx.globalAlpha = ((t >> 4) & 1) === 0 ? 0.95 : 0.5;
-        ctx.fillRect(px - 1, gy - 6, 3, 1);
+        ctx.fillRect(px - 2, gy - 11, 5, 1);
         ctx.globalAlpha = 1;
       }
     }
     if (atk) {
       ctx.fillStyle = fut ? (infEra > 0 ? INF_AURA[(infEra - 1) % INF_AURA.length] : '#a5f3fc') : '#ffd93d';
-      ctx.fillRect(px + 5 * f, gy + 1, 1, 1); // 枪口焰（超限段：枪口焰即光环色）
+      ctx.fillRect(px + 9 * f, gy, 1, 1); // 枪口焰（超限段：枪口焰即光环色）
       if (fut) {
         ctx.fillStyle = '#22d3ee';
-        ctx.fillRect(px + 6 * f, gy + 1, 1, 1);
+        ctx.fillRect(px + 10 * f, gy, 1, 1);
       }
     }
   }
 }
 
-/** 制式甲胄（时代深化）：无拾取护甲的文明单位按军备等级着甲（armLv 0-6）
- *  1-2 青铜鳞/锁环 / 3 板钢 / 4 军装 / 5 军官铁甲 / 6 动力甲 */
+/** 制式甲胄（#102 艺术px 重锚）：无拾取护甲的文明单位按军备等级着甲（armLv 0-6）
+ *  1-2 青铜鳞/锁环 / 3 板钢 / 4 军装 / 5 军官铁甲 / 6 动力甲（胸口 5 宽×3 高） */
 function paintStandardArmor(ctx: CanvasRenderingContext2D, px: number, hY: number, f: number, t: number, armLv: number) {
   if (armLv <= 0) return;
   if (armLv === 1) {
-    // 青铜鳞甲：胸前铜点两枚
+    // 青铜鳞甲：胸前铜鳞点三枚
     ctx.fillStyle = '#b87333';
-    ctx.fillRect(px - 1, hY, 1, 1);
-    ctx.fillRect(px + 1, hY, 1, 1);
+    ctx.fillRect(px - 2, hY, 5, 1);
     ctx.fillStyle = '#d8934a';
-    ctx.fillRect(px, hY, 1, 1);
+    ctx.fillRect(px - 2, hY + 1, 2, 1);
+    ctx.fillRect(px + 1, hY + 1, 2, 1);
   } else if (armLv === 2) {
     // 锁子甲：灰环纹满胸
     ctx.fillStyle = '#8d959e';
-    ctx.fillRect(px - 1, hY, 3, 1);
+    ctx.fillRect(px - 2, hY, 5, 3);
     ctx.fillStyle = '#6e767f';
-    ctx.fillRect(px - 1, hY + 1, 1, 1);
-    ctx.fillRect(px + 1, hY + 1, 1, 1);
+    ctx.fillRect(px - 2, hY + 1, 2, 1);
+    ctx.fillRect(px + 1, hY + 1, 2, 1);
+    ctx.fillRect(px, hY, 1, 1);
   } else if (armLv === 3) {
-    // 板甲：亮钢整片 + 中缝
+    // 板甲：亮钢整片 + 中缝 + 左缘受光
     ctx.fillStyle = '#c9d2dc';
-    ctx.fillRect(px - 1, hY, 3, 2);
+    ctx.fillRect(px - 2, hY, 5, 3);
     ctx.fillStyle = '#8d959e';
-    ctx.fillRect(px, hY, 1, 2);
+    ctx.fillRect(px, hY, 1, 3);
     ctx.fillStyle = '#eef3f8';
-    ctx.fillRect(px - 1, hY, 1, 1); // 左缘受光
+    ctx.fillRect(px - 2, hY, 1, 1);
   } else if (armLv <= 5) {
     // 军装：深绿制服 + 腰带（5 档军官肩章）
     ctx.fillStyle = '#3f5a3a';
-    ctx.fillRect(px - 1, hY, 3, 2);
+    ctx.fillRect(px - 2, hY, 5, 3);
     ctx.fillStyle = '#2a2118';
-    ctx.fillRect(px - 1, hY + 1, 3, 1); // 腰带
+    ctx.fillRect(px - 2, hY + 2, 5, 1); // 腰带
     if (armLv >= 5) {
       ctx.fillStyle = '#c9a84a';
-      ctx.fillRect(px - 1, hY, 1, 1); // 肩章（军官）
+      ctx.fillRect(px - 2, hY, 2, 1); // 肩章（军官）
     }
   } else {
     // 动力甲：蓝白装甲 + 能量呼吸灯
     ctx.fillStyle = '#4a6a8f';
-    ctx.fillRect(px - 1, hY, 3, 2);
+    ctx.fillRect(px - 2, hY, 5, 3);
     ctx.fillStyle = '#c9d8ec';
-    ctx.fillRect(px - 1, hY, 1, 1);
+    ctx.fillRect(px - 2, hY, 2, 1);
     const glow = ((t >> 3) & 1) === 1 ? '#7df9ff' : '#3ec6d8';
     ctx.fillStyle = glow;
-    ctx.fillRect(px + (f > 0 ? 1 : -1), hY, 1, 1); // 胸口能源核
+    ctx.fillRect(px + (f > 0 ? 1 : -2), hY + 1, 1, 1); // 胸口能源核
   }
 }
 
-/** 骑兵职业徽标（马上头顶）：与步兵徽标同口径的马背版本 */
+/** 骑兵职业徽标（马上头顶，#102 半单位艺术 px）：与步兵徽标同口径的马背版本
+ *  #102：数据驱动全员覆盖（旧版只画农/战/建三职，其余骑兵无从辨认） */
 function paintJobBadge(ctx: CanvasRenderingContext2D, u: Unit, px: number, jY: number) {
   const job = u.job ?? 0;
+  const by = jY - 13; // #102 半单位：骑手头发顶行 jY−11，徽标在其上 2px
+  const acc = JOBS[job]?.color ?? '#a8a29e';
   if (job === 1) {
-    ctx.fillStyle = '#ffd93d';
-    ctx.fillRect(px - 1, jY - 7, 2, 1);
+    ctx.fillStyle = acc;
+    ctx.fillRect(px - 1, by, 3, 1);
+    ctx.fillStyle = '#6fd66f';
+    ctx.fillRect(px, by - 1, 1, 1);
   } else if (job === 2) {
     ctx.fillStyle = u.hurt > 0 ? '#ff6b5e' : '#c0c6cc';
-    ctx.fillRect(px - 1, jY - 7, 2, 1);
-    ctx.fillStyle = '#cf3f2e';
-    ctx.fillRect(px - 1, jY - 8, 1, 1);
+    ctx.fillRect(px - 1, by, 3, 1);
+    ctx.fillStyle = acc;
+    ctx.fillRect(px - 1, by - 1, 1, 1);
+  } else if (job === 3) {
+    ctx.fillStyle = acc;
+    ctx.fillRect(px - 2, by - 1, 1, 1);
+    ctx.fillRect(px, by, 1, 1);
+    ctx.fillRect(px + 2, by - 1, 1, 1);
+    ctx.fillStyle = '#e8e8e8';
+    ctx.fillRect(px - 1, by - 1, 3, 1);
   } else if (job === 4) {
-    ctx.fillStyle = '#ff9b2d';
-    ctx.fillRect(px - 1, jY - 7, 2, 1);
+    ctx.fillStyle = acc;
+    ctx.fillRect(px - 1, by, 3, 1);
+    ctx.fillStyle = '#8a5a2c';
+    ctx.fillRect(px, by - 1, 1, 1);
+  } else if (job === 5) {
+    ctx.fillStyle = acc;
+    ctx.fillRect(px - 1, by, 1, 1);
+    ctx.fillStyle = '#ffd93d';
+    ctx.fillRect(px + 1, by, 1, 1);
+  } else if (job === 6) {
+    ctx.fillStyle = acc;
+    ctx.fillRect(px - 1, by, 3, 1);
+    ctx.fillStyle = '#7a5a2c';
+    ctx.fillRect(px, by + 1, 1, 1);
+  } else if (job === 7) {
+    ctx.fillStyle = acc;
+    ctx.fillRect(px - 1, by - 1, 1, 1);
+    ctx.fillStyle = '#d9b8ff';
+    ctx.fillRect(px, by - 1, 1, 2);
   }
   if (u.infected) {
     ctx.fillStyle = '#64c95d';
-    ctx.fillRect(px, jY - 7, 1, 1);
+    ctx.fillRect(px, jY - 13, 1, 1);
   }
 }
 
@@ -1093,6 +1133,7 @@ function paintJobBadge(ctx: CanvasRenderingContext2D, u: Unit, px: number, jY: n
 export function drawHorse(ctx: CanvasRenderingContext2D, u: Unit, t = 0) {
   const px = u.dpx ?? (u.rx ?? u.x) * 2;
   const py = u.dpy ?? (u.ry ?? u.y) * 2;
+  if (blitSprite(ctx, 'q_horse', px, py, { frame: ((t >> 3) & 1), flip: u.flip, shadow: true, hurt: u.hurt > 0 })) return;
   const f = u.flip ? -1 : 1;
   const isMoving = u.lx !== undefined && (u.lx !== u.x || u.ly !== u.y);
   const step = isMoving ? ((t >> 2) & 1) : 0;
@@ -1345,50 +1386,230 @@ export function drawEmergentCreature(ctx: CanvasRenderingContext2D, u: Unit, vc:
   if (scaled) ctx.restore();
 }
 
-export function drawSheep(ctx: CanvasRenderingContext2D, u: Unit) {
-  const px = u.dpx ?? (u.rx ?? u.x) * 2;
-  const py = u.dpy ?? (u.ry ?? u.y) * 2;
-  const f = u.flip ? -1 : 1;
-  ctx.fillStyle = u.infected ? '#b8e2b4' : '#f2ead8';
-  ctx.fillRect(px - 1, py, 2, 1);
-  ctx.fillStyle = '#575757';
-  ctx.fillRect(px + f, py, 1, 1);
+// —— #93 质感地基·草原五兽重制 v2（字符网格排版：明暗比可控、美术可迭代 —— WorldBox 极简可爱路线）
+//  设计铁律（VLM 盲测校准）：深色点缀 ≤ 15%（眼/鼻各 1px）、脸部用体色浅灰而非深色、
+//  描边只勾剪影边、尺寸对标 drawQuadFine 精绘档足迹（zoom 8 边界零跳变）。
+//  行动步态不入网格（腿独立 2px 碎步，缓存相位驱动）。
+
+/** 字符网格印章：逐行游程合并成 fillRect（'.' 透明；字母经色表解析） */
+function stampGrid(ctx: CanvasRenderingContext2D, grid: readonly string[], x0: number, y0: number, colors: Record<string, string>) {
+  for (let r = 0; r < grid.length; r++) {
+    const row = grid[r];
+    let c = 0;
+    while (c < row.length) {
+      const ch = row[c];
+      if (ch === '.') { c++; continue; }
+      let c2 = c + 1;
+      while (c2 < row.length && row[c2] === ch) c2++;
+      ctx.fillStyle = colors[ch];
+      ctx.fillRect(x0 + c, y0 + r, c2 - c, 1);
+      c = c2;
+    }
+  }
 }
 
-export function drawWolf(ctx: CanvasRenderingContext2D, u: Unit) {
-  const px = u.dpx ?? (u.rx ?? u.x) * 2;
-  const py = u.dpy ?? (u.ry ?? u.y) * 2;
-  const f = u.flip ? -1 : 1;
-  ctx.fillStyle = u.hurt > 0 ? '#ff6b5e' : '#8d8d8d';
-  ctx.fillRect(px - 1, py, 3, 1);
-  ctx.fillStyle = '#3a342c';
-  ctx.fillRect(px + f, py - 1, 1, 1);
+/** 网格水平镜像（flip 用） */
+function mirrorGrid(grid: readonly string[]): string[] {
+  return grid.map((row) => row.split('').reverse().join(''));
 }
 
-export function drawSnowWolf(ctx: CanvasRenderingContext2D, u: Unit) {
+/** 绵羊网格（#102 半单位重制 12×8：1 格 = 1 艺术 px = 0.5 用户单位；朝向 +x）。
+ *  W 羊毛亮 / S 羊毛暗+腹 / F 脸深灰 / E 耳 / K 描边；眼鼻尾腿代码补；docs 方案 1.1A：WB 羊 ≈1.5×1 格 */
+const SHEEP_GRID = [
+  '..KKKKKK....',
+  '.KWWWWWWWK..',
+  'KWWWWWWWWKKK',
+  'KWWWWWWWWEFK',
+  'KWWWWWWWWKFK',
+  '.KSSSSSSSKK.',
+  '..KKKKKKK...',
+];
+const SHEEP_GRID_M = mirrorGrid(SHEEP_GRID);
+/** 狼网格（#102 重制 14×8；B 灰毛 / M 浅腹[#98 VLM：浅腹抬离岩地] / H 头 / A 琥珀眼 / N 鼻尖 / K 描边；尾/腿代码补） */
+const WOLF_GRID = [
+  '..........K.K.',
+  '.........KHHHK',
+  '.KKKKKKKKHHHHK',
+  'KBBBBBBBBHABNK',
+  'KBBBBBBBBHHHHK',
+  '.KMMMMMMMKK...',
+  '..KKKKKKK.....',
+];
+const WOLF_GRID_M = mirrorGrid(WOLF_GRID);
+/** 雪狼：狼形白装 */
+const SNOWWOLF_GRID = WOLF_GRID;
+const SNOWWOLF_GRID_M = WOLF_GRID_M;
+/** 熊网格（#102 重制 16×9 宽厚；B 餐棕 / L 肩背受光 / M 浅腹+吻浅 / H 头 / A 眼 / N 鼻 / K 描边；耳/爪代码补） */
+const BEAR_GRID = [
+  '.KKKKKKKKKKKKKK.',
+  'KBBLLBBBBBBBBKKK',
+  'KBBLLBBBBBBBAHBK',
+  'KBBBBBBBBBBBHHMK',
+  'KBBBBBBBBBBBHHNK',
+  'KBMMMMMMMMMMKKK.',
+  '.KKKKKKKKKKKK...',
+];
+const BEAR_GRID_M = mirrorGrid(BEAR_GRID);
+/** 鹿网格（#102 重制 15×10 高一级；B 鹿棕 / L 背受光 / R 白臀 / G 沉金角 / H 头 / A 眼 / N 鼻 / K 描边；腿代码补） */
+const DEER_GRID = [
+  '.........G...G.',
+  '.........GG.GG.',
+  '.KKKKKKKKKKKK..',
+  'KRRBBLBBBBBKKKK',
+  'KRRBBBBBBBBHAHK',
+  'KRRBBBBBBBBHHNK',
+  '.KMMMMMMMMKKK..',
+  '..KKKKKKKK.....',
+];
+const DEER_GRID_M = mirrorGrid(DEER_GRID);
+
+/** 人形网格（#102 半单位重制：13 宽 × 11 行本体 + 腿 2 行 + 靴 1 行 = 总高 14 艺术 px ≈ 1.75 格，朝向 +x）。
+ *  结构：y−12 描边顶 / y−11..−10 发 / y−9 额 / y−8 脸+眼(对称 E) / y−7 下巴 / y−6 颈 /
+ *  y−5 肩+臂 / y−4 臂+衣 / y−3 衣摆 / y−2 裤。
+ *  K 描边 / H 发(种族映射) / S 肤 / E 眼(种族映射) / T 衣(王国色) / P 裤(衣暗) / A 臂(肤)。
+ *  朝向由镜像 + 眼位/吻/尾/盾位等外层件表达 —— 网格本体左右对称，翻转零跳变。
+ *  WorldBox 铁律（1.1A 实测）：脸用体色浅调非深色、深色点缀仅眼 1px、描边只勾剪影（1a1613）。 */
+const PERSON_GRID = [
+  '....KKKKK....',
+  '...KHHHHHK...',
+  '...KHHHHHK...',
+  '...KHSSSSK...',
+  '...KSESESK...',
+  '....KSSSK....',
+  '....KTTTK....',
+  '.KAATTTTTAAK.',
+  '.KAATTTTTAAK.',
+  '..KATTTTTAK..',
+  '..KPPPPPPK...',
+];
+const PERSON_GRID_M = mirrorGrid(PERSON_GRID);
+/** 宽体网格（#102）：矮人厚甲族 + 涌现 bulk≥0.62/size≥1.25 基因 —— 肩/摆/胯内宽 7，头部同款 */
+const PERSON_GRID_WIDE = [
+  '....KKKKK....',
+  '...KHHHHHK...',
+  '...KHHHHHK...',
+  '...KHSSSSK...',
+  '...KSESESK...',
+  '....KSSSK....',
+  '...KTTTTTK...',
+  'KAATTTTTTTAAK',
+  'KAATTTTTTTAAK',
+  '.KATTTTTTTAK.',
+  '.KPPPPPPPPK..',
+];
+const PERSON_GRID_WIDE_M = mirrorGrid(PERSON_GRID_WIDE);
+
+export function drawSheep(ctx: CanvasRenderingContext2D, u: Unit, fc = 0) {
   const px = u.dpx ?? (u.rx ?? u.x) * 2;
   const py = u.dpy ?? (u.ry ?? u.y) * 2;
-  const f = u.flip ? -1 : 1;
-  // 雪地阴影下仍可辨的白身
-  ctx.fillStyle = u.hurt > 0 ? '#ff6b5e' : '#eef2f5';
-  ctx.fillRect(px - 1, py, 3, 1);
-  // 头 + 竖耳
-  ctx.fillStyle = '#d4dde4';
-  ctx.fillRect(px + f, py - 1, 1, 1);
-  ctx.fillRect(px + f, py - 2, 1, 1);
-  // 冰蓝鼻尖（朝向前方）
-  ctx.fillStyle = '#38bdf8';
-  ctx.fillRect(px + 2 * f, py - 1, 1, 1);
+  if (blitSprite(ctx, 'q_sheep', px, py, { frame: ((fc >> 3) & 1), flip: u.flip, shadow: true, hurt: u.hurt > 0 })) return;
+  const hurt = u.hurt > 0;
+  const moving = u.lx !== undefined && (u.lx !== u.x || u.ly !== u.y);
+  const step = moving ? (fc >> 3) & 1 : 0;
+  const W = hurt ? PAL.hurt : u.infected ? PAL.infected : PAL.wool;
+  const S = hurt ? PAL.hurtDeep : u.infected ? PAL.infectedShade : PAL.woolShade;
+  stampGrid(ctx, u.flip ? SHEEP_GRID_M : SHEEP_GRID, px - 5, py - 8, {
+    K: PAL.outline, W, S, F: hurt ? PAL.hurtDeep : PAL.face, E: hurt ? PAL.hurtDeep : PAL.face,
+  });
+  // 尾根毛茬（臀后 1×2）+ 眼（1px 亮）+ 鼻尖
+  ctx.fillStyle = S;
+  ctx.fillRect(u.flip ? px + 5 : px - 6, py - 6, 1, 2);
+  ctx.fillStyle = PAL.eyeLight;
+  ctx.fillRect(u.flip ? px - 4 : px + 5, py - 5, 1, 1);
+  ctx.fillStyle = PAL.inkDeep;
+  ctx.fillRect(u.flip ? px - 5 : px + 6, py - 4, 1, 1);
+  // 四蹄碎步（对角两对交替起落，2 高）
+  ctx.fillStyle = PAL.ink;
+  const lift = step ? 1 : 0;
+  ctx.fillRect(px - 3, py - 1, 1, 2 - lift);
+  ctx.fillRect(px - 1, py - 1, 1, 2 - lift);
+  ctx.fillRect(px + 2, py - 1, 1, 1 + lift);
+  ctx.fillRect(px + 4, py - 1, 1, 1 + lift);
 }
 
-export function drawBear(ctx: CanvasRenderingContext2D, u: Unit) {
+export function drawWolf(ctx: CanvasRenderingContext2D, u: Unit, fc = 0) {
   const px = u.dpx ?? (u.rx ?? u.x) * 2;
   const py = u.dpy ?? (u.ry ?? u.y) * 2;
-  ctx.fillStyle = u.hurt > 0 ? '#ff6b5e' : '#6e4a2b';
-  ctx.fillRect(px - 1, py - 1, 3, 2);
-  ctx.fillStyle = '#3a342c';
-  ctx.fillRect(px - 1, py - 2, 1, 1);
-  ctx.fillRect(px + 1, py - 2, 1, 1);
+  if (blitSprite(ctx, 'q_wolf', px, py, { frame: ((fc >> 3) & 1), flip: u.flip, shadow: true, hurt: u.hurt > 0 })) return;
+  const hurt = u.hurt > 0;
+  const moving = u.lx !== undefined && (u.lx !== u.x || u.ly !== u.y);
+  const step = moving ? (fc >> 3) & 1 : 0;
+  const B = hurt ? PAL.hurt : PAL.fur;
+  const S = hurt ? PAL.hurtDeep : PAL.furShade;
+  const M = hurt ? PAL.hurtLight : PAL.furLight; // 浅腹：抬离岩地（#98 VLM 盲测遗留）
+  stampGrid(ctx, u.flip ? WOLF_GRID_M : WOLF_GRID, px - 6, py - 8, {
+    K: PAL.outline, B, S, M, H: B, A: hurt ? PAL.eyeLight : PAL.eyeAmber, N: PAL.inkDeep,
+  });
+  // 尾（臀后 1×2 蓬起 + 尾梢）
+  ctx.fillStyle = S;
+  const tx = u.flip ? px + 7 : px - 8;
+  ctx.fillRect(tx, py - 6, 1, 2);
+  ctx.fillRect(u.flip ? tx + 1 : tx - 1, py - 5, 1, 2);
+  // 四腿碎步（2 高对角步态）
+  ctx.fillStyle = PAL.ink;
+  const lift = step ? 1 : 0;
+  ctx.fillRect(px - 4, py - 1, 1, 2 - lift);
+  ctx.fillRect(px - 2, py - 1, 1, 2 - lift);
+  ctx.fillRect(px + 2, py - 1, 1, 1 + lift);
+  ctx.fillRect(px + 4, py - 1, 1, 1 + lift);
+}
+
+/** 雪狼：狼形白装（雪地可辨）+ 冰蓝眼 */
+export function drawSnowWolf(ctx: CanvasRenderingContext2D, u: Unit, fc = 0) {
+  const px = u.dpx ?? (u.rx ?? u.x) * 2;
+  const py = u.dpy ?? (u.ry ?? u.y) * 2;
+  if (blitSprite(ctx, 'q_snowwolf', px, py, { frame: ((fc >> 3) & 1), flip: u.flip, shadow: true, hurt: u.hurt > 0 })) return;
+  const hurt = u.hurt > 0;
+  const moving = u.lx !== undefined && (u.lx !== u.x || u.ly !== u.y);
+  const step = moving ? (fc >> 3) & 1 : 0;
+  const B = hurt ? PAL.hurt : PAL.snowFur;
+  const S = hurt ? PAL.hurtDeep : PAL.snowShade;
+  const M = hurt ? PAL.hurtLight : PAL.snowShade; // 浅腹同雪影（雪地高亮，腹浅不突兀）
+  stampGrid(ctx, u.flip ? SNOWWOLF_GRID_M : SNOWWOLF_GRID, px - 6, py - 8, {
+    K: PAL.outline, B, S, M, H: B, A: PAL.eyeIce, N: PAL.inkDeep,
+  });
+  ctx.fillStyle = S;
+  const tx = u.flip ? px + 7 : px - 8;
+  ctx.fillRect(tx, py - 6, 1, 2);
+  ctx.fillRect(u.flip ? tx + 1 : tx - 1, py - 5, 1, 2);
+  ctx.fillStyle = PAL.ink;
+  const lift = step ? 1 : 0;
+  ctx.fillRect(px - 4, py - 1, 1, 2 - lift);
+  ctx.fillRect(px - 2, py - 1, 1, 2 - lift);
+  ctx.fillRect(px + 2, py - 1, 1, 1 + lift);
+  ctx.fillRect(px + 4, py - 1, 1, 1 + lift);
+}
+
+/** 熊：宽厚躯干（#102 重制 16×9）+ 圆耳对 + 白爪尖 */
+export function drawBear(ctx: CanvasRenderingContext2D, u: Unit, fc = 0) {
+  const px = u.dpx ?? (u.rx ?? u.x) * 2;
+  const py = u.dpy ?? (u.ry ?? u.y) * 2;
+  if (blitSprite(ctx, 'q_bear', px, py, { frame: ((fc >> 3) & 1), flip: u.flip, shadow: true, hurt: u.hurt > 0 })) return;
+  const hurt = u.hurt > 0;
+  const moving = u.lx !== undefined && (u.lx !== u.x || u.ly !== u.y);
+  const step = moving ? (fc >> 3) & 1 : 0;
+  const B = hurt ? PAL.hurt : PAL.bearFur;
+  const S = hurt ? PAL.hurtDeep : PAL.bearShade;
+  stampGrid(ctx, u.flip ? BEAR_GRID_M : BEAR_GRID, px - 7, py - 9, {
+    K: PAL.outline, B, S, M: hurt ? PAL.hurtLight : PAL.bearLight, H: B, L: hurt ? PAL.hurtLight : PAL.bearLight,
+    A: hurt ? PAL.eyeLight : PAL.eyeAmber, N: PAL.inkDeep,
+  });
+  // 圆耳一对（头顶两角，2×2 + 内耳暗点）
+  const e1 = u.flip ? px - 6 : px + 4;
+  const e2 = u.flip ? px - 4 : px + 6;
+  ctx.fillStyle = B;
+  ctx.fillRect(e1, py - 11, 2, 2);
+  ctx.fillRect(e2, py - 11, 2, 2);
+  ctx.fillStyle = S;
+  ctx.fillRect(e1 + (u.flip ? 0 : 1), py - 11, 1, 1);
+  ctx.fillRect(e2 + (u.flip ? 0 : 1), py - 11, 1, 1);
+  // 矮腿即爪：白爪尖碎步（2 宽爪，对角交替）
+  ctx.fillStyle = hurt ? PAL.hurtDeep : PAL.claw;
+  const lift = step ? 1 : 0;
+  ctx.fillRect(px - 5, py - 1, 2, 2 - lift);
+  ctx.fillRect(px - 2, py - 1, 2, 1 + lift);
+  ctx.fillRect(px + 1, py - 1, 2, 2 - lift);
+  ctx.fillRect(px + 4, py - 1, 2, 1 + lift);
 }
 
 export function drawDragon(ctx: CanvasRenderingContext2D, u: Unit, frame: number) {
@@ -1426,7 +1647,9 @@ export function drawBuilding(ctx: CanvasRenderingContext2D, b: Building, color: 
   const sway = ((fc >> 4) & 1) === 0 ? 0 : 1; // 16 帧一换的麦浪相位
   const px = b.x * 4 - 4;
   const py = b.y * 4 - 8;
-  // —— 超限纪元（无限演化可视化）：阶位 > 2 = 超限建筑——顶空悬浮光环（色环随阶位无限循环 + 呼吸）——
+  // —— #104 贴图 fast path（Kenney RTS Medieval 建筑，scale2 对冲 render 层 ×0.5）——
+  if (tier <= 2 && blitBuildingAtlas(ctx, b, tier)) return;
+    // —— 超限纪元（无限演化可视化）：阶位 > 2 = 超限建筑——顶空悬浮光环（色环随阶位无限循环 + 呼吸）——
   if (tier > 2) {
     const aura = INF_AURA[(tier - 3) % INF_AURA.length];
     const pulse = ((fc >> 4) & 1) === 0;
@@ -1487,6 +1710,34 @@ export function drawBuilding(ctx: CanvasRenderingContext2D, b: Building, color: 
         ctx.fillStyle = rgb(color);
         ctx.fillRect(px - 1, py - 8, 2, 2);
         ctx.fillRect(px + 10, py - 8, 2, 2);
+      }
+      // —— #97 超限形态二笔·扩展（tier≥3）：悬浮符文炮台——几何结构进化而非仅换色。
+      //    棱堡上空浮空石台 + 斜指能量炮管 + 反重力光柱；炮管数随 tier 递增（1/2/3/4）——
+      //    每再 +1 阶形态可辨识递进（永筑之道高阶箭塔 = 空中堡垒）
+      if (tier >= 3) {
+        const aura = INF_AURA[(tier - 3) % INF_AURA.length];
+        const guns = Math.min(4, tier - 2); // 3→1 / 4→2 / 5→3 / 6+→4
+        // 浮空石台（悬于塔顶双旗之上，与旗杆拉开反重力缝隙）
+        ctx.fillStyle = '#5a5f6e';
+        ctx.fillRect(px - 1, py - 13, 14, 2);
+        ctx.fillStyle = '#7d8494';
+        ctx.fillRect(px - 1, py - 13, 14, 1); // 台缘受光
+        ctx.fillStyle = '#3c4050';
+        ctx.fillRect(px - 1, py - 12, 14, 1); // 台底阴影
+        // 反重力光柱（台两角托举，两帧呼吸）
+        ctx.fillStyle = aura;
+        ctx.globalAlpha = ((fc >> 4) & 1) === 0 ? 0.7 : 0.35;
+        ctx.fillRect(px, py - 11, 1, 3);
+        ctx.fillRect(px + 11, py - 11, 1, 3);
+        ctx.globalAlpha = 1;
+        // 能量炮管（台上斜指锥管：底座 + 管身 + 管口光点——阶位越高越多）
+        for (let g = 0; g < guns; g++) {
+          const gx = px + 2 + g * 3;
+          ctx.fillStyle = '#8d93a8';
+          ctx.fillRect(gx, py - 16, 2, 2); // 管身
+          ctx.fillStyle = aura;
+          ctx.fillRect(gx, py - 17, 1, 1); // 管口光点
+        }
       }
       return;
     }
@@ -1688,6 +1939,32 @@ export function drawBuilding(ctx: CanvasRenderingContext2D, b: Building, color: 
       ctx.fillRect(cx + 8, cy + 12, 4, 6);
       ctx.fillStyle = '#5c3a1c';
       ctx.fillRect(cx + 9, cy + 13, 2, 5);
+      // —— #102 城堡进化（t1 城墙堡垒→棱堡城堡：石裙堡座 + 炮眼 / t2 机械装置→炮垒要塞：加农炮位 + 双旗）——
+      if (tier >= 1) {
+        // 棱堡裙座：主墙外扩一圈斜面石裙 + 四角炮眼
+        ctx.fillStyle = '#8d8d8d';
+        ctx.fillRect(cx - 1, cy + 12, 22, 6);
+        ctx.fillStyle = '#a5a5a9';
+        ctx.fillRect(cx - 1, cy + 12, 22, 1);
+        ctx.fillStyle = '#14100c';
+        ctx.fillRect(cx + 2, cy + 15, 2, 2);
+        ctx.fillRect(cx + 18, cy + 15, 2, 2);
+      }
+      if (tier >= 2) {
+        // 炮垒：裙座上两尊加农炮（炮身 + 炮口）+ 双塔顶战旗
+        ctx.fillStyle = '#3c4050';
+        ctx.fillRect(cx + 4, cy + 10, 4, 2);
+        ctx.fillRect(cx + 15, cy + 10, 4, 2);
+        ctx.fillStyle = '#14100c';
+        ctx.fillRect(cx + 8, cy + 10, 1, 2);
+        ctx.fillRect(cx + 19, cy + 10, 1, 2); // 炮口
+        ctx.fillStyle = '#3a342c';
+        ctx.fillRect(cx + 1, cy - 2, 1, 4);
+        ctx.fillRect(cx + 19, cy - 2, 1, 4);
+        ctx.fillStyle = rgb(color);
+        ctx.fillRect(cx + 2, cy - 2, 2, 2);
+        ctx.fillRect(cx + 20, cy - 2, 2, 2);
+      }
       return;
     }
     case 11: {
@@ -1781,6 +2058,34 @@ export function drawBuilding(ctx: CanvasRenderingContext2D, b: Building, color: 
         ctx.fillStyle = ((fc >> 3) & 1) === 1 ? 'rgba(200,200,200,0.7)' : 'rgba(160,160,160,0.5)';
         ctx.fillRect(px - 3, py - 9, 2, 2); // 烟柱（fc 呼吸）
       }
+      // —— #97 超限形态二笔·扩展（tier≥3）：悬浮能量浮坞——几何结构进化而非仅换色。
+      //    蒸汽码头上空悬空泊台 + 能量灯标链；灯标数随 tier 递增（1/2/3）——
+      //    每再 +1 阶形态可辨识递进（永筑之道高阶港口 = 空中灯塔港）
+      if (tier >= 3) {
+        const aura = INF_AURA[(tier - 3) % INF_AURA.length];
+        const beacons = Math.min(3, tier - 2); // 3→1 / 4→2 / 5+→3
+        // 悬空泊台（浮于起重机吊塔之上，与烟囱拉开反重力缝隙）
+        ctx.fillStyle = '#5a5f6e';
+        ctx.fillRect(px - 2, py - 12, 18, 2);
+        ctx.fillStyle = '#7d8494';
+        ctx.fillRect(px - 2, py - 12, 18, 1); // 台缘受光
+        ctx.fillStyle = '#3c4050';
+        ctx.fillRect(px - 2, py - 11, 18, 1); // 台底阴影
+        // 反重力光柱（台两角托举，两帧呼吸）
+        ctx.fillStyle = aura;
+        ctx.globalAlpha = ((fc >> 4) & 1) === 0 ? 0.7 : 0.35;
+        ctx.fillRect(px, py - 10, 1, 3);
+        ctx.fillRect(px + 13, py - 10, 1, 3);
+        ctx.globalAlpha = 1;
+        // 能量灯标链（台沿灯塔段：塔柱 + 塔灯——阶位越高越多）
+        for (let b = 0; b < beacons; b++) {
+          const bx = px + 2 + b * 6;
+          ctx.fillStyle = '#d8d3c5';
+          ctx.fillRect(bx, py - 15, 2, 3); // 塔柱
+          ctx.fillStyle = aura;
+          ctx.fillRect(bx, py - 16, 2, 1); // 塔灯
+        }
+      }
       return;
     }
     case 8: {
@@ -1804,6 +2109,37 @@ export function drawBuilding(ctx: CanvasRenderingContext2D, b: Building, color: 
       ctx.fillStyle = '#ffd93d';
       ctx.fillRect(px + 4, py - 2, 4, 2);
       ctx.fillRect(px + 5, py - 3, 2, 1);
+      // —— #102 图书馆进化（t1 文字→藏书楼：双层书塔 + 彩色书脊 / t2 活字印刷→印书馆：大圆穹 + 印刷烟囱）——
+      if (tier >= 1) {
+        // 藏书楼：侧翼双层书塔（每层三格彩色书脊）
+        ctx.fillStyle = '#d8c9a3';
+        ctx.fillRect(px - 3, py, 3, 10);
+        ctx.fillRect(px + 12, py, 3, 10);
+        ctx.fillStyle = '#8d8d8d';
+        ctx.fillRect(px - 3, py + 4, 3, 1);
+        ctx.fillRect(px + 12, py + 4, 3, 1);
+        for (let s = 0; s < 6; s++) {
+          ctx.fillStyle = ['#cf3f2e', '#5ba8e0', '#6fd66f', '#ffd93d', '#b56cf0', '#cf3f2e'][s];
+          ctx.fillRect(px - 3 + (s % 3), py + 1 + (s < 3 ? 0 : 5), 1, 2);
+          ctx.fillStyle = ['#5ba8e0', '#6fd66f', '#ffd93d', '#b56cf0', '#cf3f2e', '#5ba8e0'][s];
+          ctx.fillRect(px + 12 + (s % 3), py + 1 + (s < 3 ? 0 : 5), 1, 2);
+        }
+      }
+      if (tier >= 2) {
+        // 印书馆：中央大圆穹（铜绿顶）+ 印刷车间烟囱（偶冒字粒白烟）
+        ctx.fillStyle = '#5ba8a0';
+        ctx.fillRect(px + 2, py - 6, 8, 4);
+        ctx.fillStyle = '#7dccc9';
+        ctx.fillRect(px + 4, py - 7, 4, 1);
+        ctx.fillStyle = '#ffd93d';
+        ctx.fillRect(px + 5, py - 8, 2, 1); // 穹顶风向标
+        ctx.fillStyle = '#8d8d8d';
+        ctx.fillRect(px + 11, py - 5, 2, 5); // 烟囱
+        if (((fc >> 4) & 1) === 0) {
+          ctx.fillStyle = 'rgba(240,240,235,0.85)';
+          ctx.fillRect(px + 11, py - 7, 2, 2); // 白烟（两帧呼吸）
+        }
+      }
       return;
     }
     case 9: {
@@ -1850,6 +2186,37 @@ export function drawBuilding(ctx: CanvasRenderingContext2D, b: Building, color: 
         ctx.fillRect(px - 1, py + 1, 2, 3);
         ctx.fillRect(px + 13, py + 1, 2, 3); // 门柱
       }
+      // —— #97 超限形态二笔·扩展（tier≥3）：悬浮空中集市——几何结构进化而非仅换色。
+      //    交易所金穹上空悬空贸易环（两段石板拼环 + 环心透空）+ 能量铺位灯；
+      //    铺位数随 tier 递增（1/2/3）——每再 +1 阶形态可辨识递进（永筑之道高阶集市 = 空中商团）
+      if (tier >= 3) {
+        const aura = INF_AURA[(tier - 3) % INF_AURA.length];
+        const stalls = Math.min(3, tier - 2); // 3→1 / 4→2 / 5+→3
+        // 悬浮贸易环（环身两段石板拼环 + 中段 3px 透空——环形几何而非实板）
+        ctx.fillStyle = '#5a5f6e';
+        ctx.fillRect(px - 1, py - 11, 6, 2);
+        ctx.fillRect(px + 9, py - 11, 6, 2);
+        ctx.fillStyle = '#7d8494';
+        ctx.fillRect(px - 1, py - 11, 6, 1);
+        ctx.fillRect(px + 9, py - 11, 6, 1); // 环段受光
+        ctx.fillStyle = '#3c4050';
+        ctx.fillRect(px - 1, py - 10, 6, 1);
+        ctx.fillRect(px + 9, py - 10, 6, 1); // 环段阴影
+        // 反重力光柱（环下两柱托举，两帧呼吸）
+        ctx.fillStyle = aura;
+        ctx.globalAlpha = ((fc >> 4) & 1) === 0 ? 0.7 : 0.35;
+        ctx.fillRect(px + 2, py - 9, 1, 2);
+        ctx.fillRect(px + 11, py - 9, 1, 2);
+        ctx.globalAlpha = 1;
+        // 环上能量铺位（铺灯暖金 + 幌旗光点——阶位越高越多）
+        for (let s = 0; s < stalls; s++) {
+          const sx = px + 2 + s * 5;
+          ctx.fillStyle = '#ffd93d';
+          ctx.fillRect(sx, py - 13, 2, 2); // 铺灯（暖金）
+          ctx.fillStyle = aura;
+          ctx.fillRect(sx + 2, py - 13, 1, 1); // 幌旗光点
+        }
+      }
       return;
     }
     case 10: {
@@ -1874,6 +2241,38 @@ export function drawBuilding(ctx: CanvasRenderingContext2D, b: Building, color: 
       // 台基
       ctx.fillStyle = '#c9bfa3';
       ctx.fillRect(px - 2, py + 10, 18, 2);
+      // —— #102 神殿进化（t1 神学→经院神殿：金像 + 香炉青烟 / t2 哥特→哥特大圣殿：双尖塔 + 彩窗玫瑰窗）——
+      if (tier >= 1) {
+        // 经院神殿：正脊金像（小天使剪影）+ 两侧香炉青烟（两帧呼吸）
+        ctx.fillStyle = '#ffd93d';
+        ctx.fillRect(px + 6, py - 7, 2, 2);
+        ctx.fillRect(px + 7, py - 8, 1, 1);
+        if (((fc >> 4) & 1) === 0) {
+          ctx.fillStyle = 'rgba(200,220,210,0.8)';
+          ctx.fillRect(px - 1, py - 3, 1, 2);
+          ctx.fillRect(px + 13, py - 3, 1, 2);
+        }
+        ctx.fillStyle = '#8d8d8d';
+        ctx.fillRect(px - 2, py - 1, 2, 2);
+        ctx.fillRect(px + 12, py - 1, 2, 2); // 香炉座
+      }
+      if (tier >= 2) {
+        // 哥特大圣殿：双尖塔（穿透金顶直刺天际）+ 玫瑰彩窗
+        ctx.fillStyle = '#e8e0cc';
+        ctx.fillRect(px - 2, py - 10, 3, 8);
+        ctx.fillRect(px + 13, py - 10, 3, 8);
+        ctx.fillStyle = '#8d8d8d';
+        ctx.fillRect(px - 2, py - 10, 3, 1);
+        ctx.fillRect(px + 13, py - 10, 3, 1);
+        ctx.fillStyle = '#ffd93d';
+        ctx.fillRect(px - 1, py - 12, 1, 2);
+        ctx.fillRect(px + 14, py - 12, 1, 2); // 塔尖十字
+        ctx.fillStyle = '#b56cf0';
+        ctx.fillRect(px + 6, py + 5, 2, 2); // 玫瑰彩窗（紫）
+        ctx.fillStyle = '#5ba8e0';
+        ctx.fillRect(px + 3, py + 5, 2, 2);
+        ctx.fillRect(px + 9, py + 5, 2, 2); // 侧彩窗（蓝）
+      }
       return;
     }
     case 12: {
@@ -1938,6 +2337,36 @@ export function drawBuilding(ctx: CanvasRenderingContext2D, b: Building, color: 
       ctx.fillStyle = rgb(color);
       ctx.fillRect(px - 1, py - 4, 2, 2);
       ctx.fillRect(px + 1, py - 4 + flap, 1, 2);
+      // —— #102 渔场进化（t1 远洋渔捞→远洋渔场：了望桅 + 双舟 / t2 蒸汽→蒸汽罐头厂：铁皮厂顶 + 烟囱）——
+      if (tier >= 1) {
+        // 了望桅（茅顶上高架 + 桅顶小旗随拍飘）
+        ctx.fillStyle = '#5c3a1c';
+        ctx.fillRect(px + 5, py - 8, 1, 6);
+        ctx.fillStyle = '#d9b44a';
+        ctx.fillRect(px + 4, py - 8, 3, 1);
+        ctx.fillStyle = rgb(color);
+        ctx.fillRect(px + 6, py - 7, 2, 1 + flap);
+        // 第二艘系泊小舟（远洋船队）
+        ctx.fillStyle = '#7a4f2a';
+        ctx.fillRect(px - 4, py + 11 - bob, 4, 2);
+        ctx.fillStyle = '#5c3a1c';
+        ctx.fillRect(px - 4, py + 13 - bob, 4, 1);
+      }
+      if (tier >= 2) {
+        // 蒸汽罐头厂：铁皮厂顶（灰蓝波纹）+ 黄铜烟囱吐黑烟
+        ctx.fillStyle = '#6e7d8f';
+        ctx.fillRect(px - 1, py - 4, 14, 3);
+        ctx.fillStyle = '#8d9db0';
+        ctx.fillRect(px - 1, py - 4, 14, 1);
+        ctx.fillStyle = '#4a5a6a';
+        for (let s = 0; s < 7; s++) ctx.fillRect(px + s * 2, py - 2, 1, 1);
+        ctx.fillStyle = '#c9a02a';
+        ctx.fillRect(px + 9, py - 8, 2, 4); // 黄铜烟囱
+        if (((fc >> 3) & 1) === 0) {
+          ctx.fillStyle = 'rgba(90,90,90,0.8)';
+          ctx.fillRect(px + 9, py - 10, 2, 2); // 黑烟（工业时代的味道）
+        }
+      }
       return;
     }
     case 13: {
@@ -2452,29 +2881,36 @@ export function drawBuilding(ctx: CanvasRenderingContext2D, b: Building, color: 
   }
 }
 
-/** 鹿：棕色身体 + 金色小角 + 头部朝向移动方向 */
-export function drawDeer(ctx: CanvasRenderingContext2D, u: Unit) {
+/** 鹿：纤长体型 + 高抬头 + 沉金角 + 白臀斑 + 长腿碎步 */
+export function drawDeer(ctx: CanvasRenderingContext2D, u: Unit, fc = 0) {
   const px = u.dpx ?? (u.rx ?? u.x) * 2;
   const py = u.dpy ?? (u.ry ?? u.y) * 2;
-  const f = u.flip ? -1 : 1;
-  // 鹿角（金色，1px 两叉）
-  ctx.fillStyle = '#ffd93d';
-  ctx.fillRect(px + f, py - 2, 1, 1);
-  ctx.fillRect(px + 2 * f, py - 2, 1, 1);
-  // 身体（浅棕）+ 头（深棕）
-  ctx.fillStyle = u.hurt > 0 ? '#ff6b5e' : '#c98d5a';
-  ctx.fillRect(px - 1, py, 3, 1);
-  ctx.fillStyle = '#6e4a2b';
-  ctx.fillRect(px + f, py - 1, 1, 1);
-  // 腿
-  ctx.fillRect(px - 1, py + 1, 1, 1);
-  ctx.fillRect(px + 1, py + 1, 1, 1);
+  if (blitSprite(ctx, 'q_deer', px, py, { frame: ((fc >> 3) & 1), flip: u.flip, shadow: true, hurt: u.hurt > 0 })) return;
+  const hurt = u.hurt > 0;
+  const moving = u.lx !== undefined && (u.lx !== u.x || u.ly !== u.y);
+  const step = moving ? (fc >> 3) & 1 : 0;
+  const B = hurt ? PAL.hurt : PAL.deerFur;
+  const S = hurt ? PAL.hurtDeep : PAL.deerShade;
+  stampGrid(ctx, u.flip ? DEER_GRID_M : DEER_GRID, px - 7, py - 10, {
+    K: PAL.outline, B, S, M: hurt ? PAL.hurtLight : PAL.deerLight, H: B, L: hurt ? PAL.hurtLight : PAL.deerLight,
+    A: hurt ? PAL.eyeLight : PAL.eyeAmber, N: PAL.inkDeep, R: PAL.rump, G: PAL.tusk, // #102 QA：鹿角用骨白（VLM 两轮把鹿读成熊——棕角对棕身对比不足）
+  });
+  // 尾（白臀后 1×2 小甩）
+  ctx.fillStyle = hurt ? PAL.hurtLight : PAL.rump;
+  ctx.fillRect(u.flip ? px + 7 : px - 8, py - 7, 1, 2);
+  // 四腿碎步（细长腿 2 高对角）
+  ctx.fillStyle = PAL.ink;
+  const lift = step ? 1 : 0;
+  ctx.fillRect(px - 4, py - 1, 1, 2 - lift);
+  ctx.fillRect(px - 2, py - 1, 1, 2 - lift);
+  ctx.fillRect(px + 2, py - 1, 1, 1 + lift);
+  ctx.fillRect(px + 4, py - 1, 1, 1 + lift);
 }
-
 /** 企鹅：黑色轮廓 + 白肚 + 橙喙，走路左右蹒跚 */
 export function drawPenguin(ctx: CanvasRenderingContext2D, u: Unit, frame: number) {
   const px = u.dpx ?? (u.rx ?? u.x) * 2;
   const py = u.dpy ?? (u.ry ?? u.y) * 2;
+  if (blitSprite(ctx, 'a_penguin', px, py, { frame: ((frame >> 3) & 1), flip: u.flip, shadow: true, hurt: u.hurt > 0 })) return;
   // 蹒跚步态：身体每 6 帧上下 1px
   const bob = Math.floor(frame / 6) % 2 === 0 ? 0 : 1;
   const y = py - bob;
@@ -2495,6 +2931,7 @@ export function drawPenguin(ctx: CanvasRenderingContext2D, u: Unit, frame: numbe
 export function drawCamel(ctx: CanvasRenderingContext2D, u: Unit, frame: number) {
   const px = u.dpx ?? (u.rx ?? u.x) * 2;
   const py = u.dpy ?? (u.ry ?? u.y) * 2;
+  if (blitSprite(ctx, 'q_camel', px, py, { frame: ((frame >> 3) & 1), flip: u.flip, shadow: true, hurt: u.hurt > 0 })) return;
   const f = u.flip ? -1 : 1;
   // 行走起伏：每 8 帧身体下沉 1px
   const bob = Math.floor(frame / 8) % 2 === 0 ? 0 : 1;
@@ -2553,6 +2990,7 @@ export function drawScorpion(ctx: CanvasRenderingContext2D, u: Unit, frame: numb
 export function drawSnake(ctx: CanvasRenderingContext2D, u: Unit, frame: number) {
   const px = u.dpx ?? (u.rx ?? u.x) * 2;
   const py = u.dpy ?? (u.ry ?? u.y) * 2;
+  if (blitSprite(ctx, 'r_snake', px, py, { frame: ((frame >> 3) & 1), flip: u.flip, shadow: true, hurt: u.hurt > 0 })) return;
   const f = u.flip ? -1 : 1;
   // 蛇行相位：身体各节随帧交替升降 → S 形波动的滑行感
   const ph = Math.floor(frame / 5) % 4; // 0..3 循环
@@ -2817,6 +3255,7 @@ export function drawCaravan(ctx: CanvasRenderingContext2D, u: Unit, civColor: [n
 export function drawSkeleton(ctx: CanvasRenderingContext2D, u: Unit, frame: number) {
   const px = u.dpx ?? (u.rx ?? u.x) * 2;
   const py = u.dpy ?? (u.ry ?? u.y) * 2;
+  if (blitSprite(ctx, 'u_skeleton', px, py, { frame: ((frame >> 3) & 1), flip: u.flip, shadow: true, hurt: u.hurt > 0 })) return;
   const f = u.flip ? -1 : 1;
   const isMoving = u.lx !== undefined && (u.lx !== u.x || u.ly !== u.y);
   const step = isMoving ? ((frame >> 2) & 1) : 0;
@@ -2826,63 +3265,41 @@ export function drawSkeleton(ctx: CanvasRenderingContext2D, u: Unit, frame: numb
   const dark = '#3a342c';
   // 地面阴影
   ctx.fillStyle = 'rgba(0,0,0,0.28)';
-  ctx.fillRect(px - 1, y + 3, 3, 1);
-  // 腿骨：两条分叉交替跨步
-  ctx.fillStyle = bone;
-  if (isMoving && step === 1) {
-    ctx.fillRect(px - 1, y + 1, 1, 2);
-    ctx.fillRect(px, y + 2, 1, 1);
-  } else if (isMoving) {
-    ctx.fillRect(px - 1, y + 2, 1, 1);
-    ctx.fillRect(px, y + 1, 1, 2);
-  } else {
-    ctx.fillRect(px - 1, y + 1, 1, 2);
-    ctx.fillRect(px, y + 1, 1, 2);
-  }
-  // 胸腔：交替骨色/暗色肋骨（2 行）
-  ctx.fillStyle = bone;
-  ctx.fillRect(px - 1, y - 1, 2, 1);
+  ctx.fillRect(px - 3, py + 2, 6, 1);
+  // 骨架本体：人形网格骨色版（E=黑眼窝）
+  stampGrid(ctx, u.flip ? PERSON_GRID_M : PERSON_GRID, px - 6, y - 12, {
+    K: PAL.outline, H: bone, S: bone, E: dark, T: bone, P: bone, A: bone,
+  });
+  // 肋骨暗纹（躯干行三道竖缝——胸腔可读）
   ctx.fillStyle = dark;
-  ctx.fillRect(px - 1, y, 1, 1);
-  ctx.fillStyle = bone;
-  ctx.fillRect(px, y, 1, 1);
-  // 臂骨：摆动（攻击时前挥持械）
-  ctx.fillStyle = bone;
-  if ((u.atk ?? 0) > 0) {
-    ctx.fillRect(px + 2 * f, y - 3, 1, 2);
-    ctx.fillRect(px - 2 * f + (f > 0 ? 1 : 0), y - 1, 1, 2);
-  } else if (isMoving && step === 1) {
-    ctx.fillRect(px - 2, y - 1, 1, 1);
-    ctx.fillRect(px + 1, y, 1, 2);
-  } else if (isMoving) {
-    ctx.fillRect(px - 2, y, 1, 2);
-    ctx.fillRect(px + 1, y - 1, 1, 1);
-  } else {
-    ctx.fillRect(px - 2, y - 1, 1, 2);
-    ctx.fillRect(px + 1, y - 1, 1, 2);
-  }
-  // 骷髏头（骨白 2x2 + 黑眼窝 + 暗红瞳火明灭）
-  ctx.fillStyle = bone;
-  ctx.fillRect(px - 1, y - 3, 2, 2);
-  ctx.fillStyle = dark;
-  ctx.fillRect(px - 1, y - 2, 2, 1);
+  ctx.fillRect(px - 3, y - 4, 1, 2);
+  ctx.fillRect(px - 1, y - 4, 1, 2);
+  ctx.fillRect(px + 1, y - 4, 1, 2);
+  // 眼窝红焰明灭（双瞳）
   ctx.fillStyle = frame % 14 < 7 ? '#cf3f2e' : '#8c2317';
-  ctx.fillRect(px + (f > 0 ? 0 : -1), y - 2, 1, 1);
+  ctx.fillRect(px - 1, y - 8, 1, 1);
+  ctx.fillRect(px + 1, y - 8, 1, 1);
+  // 腿骨 2 帧步态（2 宽 × 2 高，对角交替）
+  ctx.fillStyle = bone;
+  const legs: Array<[number, number]> = isMoving
+    ? (step === 1 ? [[px - 3, 2], [px + 2, 1]] : [[px - 2, 1], [px + 1, 2]])
+    : [[px - 2, 2], [px + 1, 2]];
+  for (const [lx, lh] of legs) ctx.fillRect(lx, y - 1, 2, lh);
   // 持械：骨手指剑（亡灵武士，攻击时前挥 + 白刃光）
   if (u.wep) {
     ctx.fillStyle = u.wep === 'sword3' ? '#ffd93d' : u.wep === 'sword2' ? '#e8e8e8' : bone;
     if ((u.atk ?? 0) > 0) {
-      ctx.fillRect(px + 3 * f, y - 3, 1, 2);
+      ctx.fillRect(px + 4 * f, y - 7, 1, 3);
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(px + 4 * f, y - 2, 1, 1);
+      ctx.fillRect(px + 5 * f, y - 7, 1, 1);
     } else {
-      ctx.fillRect(px + 2 * f, y - 2, 1, 2);
+      ctx.fillRect(px + 3 * f, y - 5, 1, 4);
     }
   }
   // 低血量警示
   if (u.hp < u.maxHp * 0.4) {
     ctx.fillStyle = '#cf3f2e';
-    ctx.fillRect(px - 1, y - 5, 4, 1);
+    ctx.fillRect(px - 2, y - 15, 5, 1);
   }
 }
 
@@ -3925,24 +4342,30 @@ export function drawItem(ctx: CanvasRenderingContext2D, item: GroundItem, frame:
 
 // ---------- terrain props (on props canvas, 2px per tile) ----------
 export function drawTree(ctx: CanvasRenderingContext2D, x: number, y: number, variant: number, season = 1) {
-  // —— 超细粒度树（4px/格基准）：三层树冠 + 受光高光 + 双像素树干 + 根影 ——
-  const px = x * 4;
-  const py = y * 4;
+  // —— #102 半单位树（12×14 艺术 px ≈ 1.5×1.75 格，docs 方案 1.1A 对标 WB 树 12×14）——
+  // 三层圆冠 + 1px 描边 + 受光高光 + 双像素树干 + 根影；四季四貌 + 变体种群。
+  const cx = x * 4 + 2; // 格中心（用户单位）
+  const cy = y * 4 + 2;
+  // —— #104 贴图 fast path（Dawnlike/Kenney 树精灵，scale2 对冲 render 层 ×0.5）——
+  if (blitTreeAtlas(ctx, x, y, variant, season)) return;
   const dark = variant % 3 === 0;
   // 根部阴影（所有季节共有 —— 树"站"在地上）
   ctx.fillStyle = 'rgba(0,0,0,0.22)';
-  ctx.fillRect(px, py + 3, 4, 1);
+  ctx.fillRect(cx - 3, cy + 1.5, 7, 1);
   if (season === 3) {
     // 冬：落叶林光秃 —— 深褐枝干分叉 + 枝头积雪
     ctx.fillStyle = '#4a3826';
-    ctx.fillRect(px + 1, py - 1, 2, 5); // 主干
-    ctx.fillRect(px, py - 2, 1, 2); // 左枝
-    ctx.fillRect(px + 3, py - 1, 1, 2); // 右枝
-    ctx.fillRect(px + 1, py - 3, 1, 1); // 顶梢
-    if (variant % 3 === 0) {
+    ctx.fillRect(cx - 0.5, cy - 4, 2, 5); // 主干
+    ctx.fillRect(cx - 2.5, cy - 5, 2, 1); ctx.fillRect(cx - 3.5, cy - 6, 1, 1); // 左枝上扬
+    ctx.fillRect(cx + 1.5, cy - 5, 2, 1); ctx.fillRect(cx + 3.5, cy - 6, 1, 1); // 右枝上扬
+    ctx.fillRect(cx - 0.5, cy - 6, 1, 2); // 顶梢
+    ctx.fillStyle = '#3a2c1c';
+    ctx.fillRect(cx - 0.5, cy, 2, 1); // 干基暗部
+    if (variant % 3 !== 1) {
       ctx.fillStyle = 'rgba(238,244,248,0.95)';
-      ctx.fillRect(px + 1, py - 3, 2, 1); // 枝头积雪
-      ctx.fillRect(px, py - 2, 1, 1);
+      ctx.fillRect(cx - 0.5, cy - 6, 2, 1); // 枝头积雪
+      ctx.fillRect(cx - 3.5, cy - 6.5, 1, 1);
+      ctx.fillRect(cx + 3.5, cy - 6.5, 1, 1);
     }
     return;
   }
@@ -3952,100 +4375,186 @@ export function drawTree(ctx: CanvasRenderingContext2D, x: number, y: number, va
     const c1 = gold ? (dark ? '#b8862f' : '#c9a13b') : (dark ? '#a04426' : '#c96a2d');
     const c2 = gold ? (dark ? '#a5761f' : '#b8904a') : (dark ? '#8c3818' : '#b5502a');
     const hi = gold ? '#e0b84f' : '#e08a4a';
-    ctx.fillStyle = c1;
-    ctx.fillRect(px - 1, py - 1, 6, 4); // 冠底层
+    // 描边剪影（三层圆冠）
+    ctx.fillStyle = '#1a1613';
+    ctx.fillRect(cx - 5, cy - 5, 11, 4);
+    ctx.fillRect(cx - 4, cy - 8, 9, 4);
+    ctx.fillRect(cx - 2, cy - 10, 5, 2);
+    // 冠底暗层 + 主体 + 高光
     ctx.fillStyle = c2;
-    ctx.fillRect(px, py - 2, 4, 2); // 冠顶
-    ctx.fillRect(px + 3, py + 1, 2, 2); // 冠右暗面
+    ctx.fillRect(cx - 4, cy - 4, 9, 3);
+    ctx.fillRect(cx + 1, cy - 4, 3, 2);
+    ctx.fillStyle = c1;
+    ctx.fillRect(cx - 4, cy - 7, 9, 3);
+    ctx.fillRect(cx - 2, cy - 9, 5, 2);
     ctx.fillStyle = hi;
-    ctx.fillRect(px, py - 2, 2, 1); // 高光
+    ctx.fillRect(cx - 3, cy - 7, 3, 1);
+    ctx.fillRect(cx - 1, cy - 9, 2, 1);
     // 树下落叶环
     ctx.fillStyle = gold ? 'rgba(201,161,59,0.85)' : 'rgba(201,106,45,0.85)';
     if (variant % 7 !== 1) {
-      ctx.fillRect(px - 1 + (variant & 2 ? 2 : 0), py + 3, 1, 1);
-      ctx.fillRect(px + 4 - (variant & 1 ? 1 : 0), py + 4, 1, 1);
+      ctx.fillRect(cx - 3.5 + (variant & 2 ? 2 : 0), cy + 1.5, 1, 1);
+      ctx.fillRect(cx + 2.5 - (variant & 1 ? 1 : 0), cy + 2.5, 1, 1);
     }
     ctx.fillStyle = '#5d3f22';
-    ctx.fillRect(px + 1, py + 2, 2, 2);
+    ctx.fillRect(cx - 0.5, cy - 1, 2, 2.5);
     return;
   }
   if (season === 0) {
     // 春：嫩绿返青 + 粉白花树（樱）
     if (variant % 9 === 0) {
+      ctx.fillStyle = '#1a1613';
+      ctx.fillRect(cx - 5, cy - 5, 11, 4);
+      ctx.fillRect(cx - 4, cy - 8, 9, 4);
+      ctx.fillRect(cx - 2, cy - 10, 5, 2);
       ctx.fillStyle = '#e8a8c8';
-      ctx.fillRect(px - 1, py - 1, 6, 4);
+      ctx.fillRect(cx - 4, cy - 7, 9, 3);
+      ctx.fillRect(cx - 2, cy - 9, 5, 2);
       ctx.fillStyle = '#f4c8dc';
-      ctx.fillRect(px, py - 2, 4, 2);
+      ctx.fillRect(cx - 4, cy - 4, 9, 3);
       ctx.fillStyle = '#fce4f0';
-      ctx.fillRect(px + 1, py - 2, 2, 1);
+      ctx.fillRect(cx - 3, cy - 7, 3, 1);
       ctx.fillStyle = '#fff0f6';
-      ctx.fillRect(px - 1, py + 1, 1, 1);
-      ctx.fillRect(px + 5, py, 1, 1); // 飘落花瓣
+      ctx.fillRect(cx - 4, cy - 3, 1, 1);
+      ctx.fillRect(cx + 4.5, cy - 5, 1, 1); // 飘落花瓣
     } else {
+      ctx.fillStyle = '#1a1613';
+      ctx.fillRect(cx - 5, cy - 5, 11, 4);
+      ctx.fillRect(cx - 4, cy - 8, 9, 4);
+      ctx.fillRect(cx - 2, cy - 10, 5, 2);
       ctx.fillStyle = dark ? '#4a8f34' : '#63a844';
-      ctx.fillRect(px - 1, py - 1, 6, 4);
+      ctx.fillRect(cx - 4, cy - 7, 9, 3);
+      ctx.fillRect(cx - 2, cy - 9, 5, 2);
       ctx.fillStyle = dark ? '#57a03e' : '#7cc254';
-      ctx.fillRect(px, py - 2, 4, 2);
+      ctx.fillRect(cx - 4, cy - 4, 9, 3);
       ctx.fillStyle = '#8fd66a';
-      ctx.fillRect(px, py - 2, 2, 1);
+      ctx.fillRect(cx - 3, cy - 7, 3, 1);
     }
     ctx.fillStyle = '#6e4a2b';
-    ctx.fillRect(px + 1, py + 2, 2, 2);
+    ctx.fillRect(cx - 0.5, cy - 1, 2, 2.5);
     return;
   }
   // 夏（默认）：盛绿
+  ctx.fillStyle = '#1a1613';
+  ctx.fillRect(cx - 5, cy - 5, 11, 4);
+  ctx.fillRect(cx - 4, cy - 8, 9, 4);
+  ctx.fillRect(cx - 2, cy - 10, 5, 2);
   ctx.fillStyle = dark ? '#2c5e24' : '#3f7a2e';
-  ctx.fillRect(px - 1, py - 1, 6, 4);
+  ctx.fillRect(cx - 4, cy - 7, 9, 3);
+  ctx.fillRect(cx - 2, cy - 9, 5, 2);
   ctx.fillStyle = dark ? '#376e2b' : '#4c8c38';
-  ctx.fillRect(px, py - 2, 4, 2);
+  ctx.fillRect(cx - 4, cy - 4, 9, 3);
   ctx.fillStyle = variant % 5 === 0 ? '#6fc04a' : '#55a03c';
-  ctx.fillRect(px, py - 2, 2, 1);
+  ctx.fillRect(cx - 3, cy - 7, 3, 1);
+  ctx.fillRect(cx - 1, cy - 9, 2, 1);
   ctx.fillStyle = '#24501c';
-  ctx.fillRect(px + 3, py + 1, 2, 2); // 右下暗面
+  ctx.fillRect(cx + 1, cy - 4, 3, 2); // 右下暗面
   ctx.fillStyle = '#6e4a2b';
-  ctx.fillRect(px + 1, py + 2, 2, 2);
+  ctx.fillRect(cx - 0.5, cy - 1, 2, 2.5);
 }
 
 
 /** P2 雪帽协调：可选 elev(0-255)/cold(0-1) —— 有 elev 时雪帽= elev>170 || (cold>0.6 && elev>150)；
  *  无参调用（engine 旧调用侧）保持 variant>150 哈希原逻辑，调用侧稍后由主线程接线 */
 export function drawMountainProp(ctx: CanvasRenderingContext2D, x: number, y: number, variant: number, elev?: number, cold?: number) {
-  // —— 超细粒度山峰（4px/格基准）：梯形峰体 + 东南受光 + 西北背光 + 雪线 ——
+  // —— #101 山体三形态（4px/格基准）：尖峰 / 双峰 / 宽峦 —— variant 确定性选形，
+  // 打破「同一 sprite 无限拼贴」的贴图感；共享东南受光 + 西北背光 + 有机雪线的光影语言。
   const px = x * 4;
   const py = y * 4;
-  // 底部岩壁
+  const hs = (variant * 2654435761) >>> 0;
+  const shape = variant % 3;
+  // 底部岩壁（共通）
   ctx.fillStyle = '#575757';
   ctx.fillRect(px - 1, py + 1, 6, 3);
-  // 峰体主体
-  ctx.fillStyle = '#7d7d82';
-  ctx.fillRect(px, py - 1, 4, 4);
-  // 峰顶（窄台）
-  ctx.fillStyle = '#8d8d8d';
-  ctx.fillRect(px + 1, py - 2, 2, 2);
-  // 东南受光面
-  ctx.fillStyle = '#a5a5a9';
-  ctx.fillRect(px + 2, py, 2, 4);
-  ctx.fillRect(px + 3, py - 1, 1, 1);
-  // 西北背光裂隙
-  ctx.fillStyle = '#44444a';
-  ctx.fillRect(px, py + 1, 1, 3);
-  ctx.fillRect(px + 1, py + 2, 1, 2);
-  // 岩纹（variant 确定性）
+  if (shape === 0) {
+    // —— 尖峰：梯形峰体 + 窄台 ——
+    ctx.fillStyle = '#7d7d82';
+    ctx.fillRect(px, py - 1, 4, 4);
+    ctx.fillStyle = '#8d8d8d';
+    ctx.fillRect(px + 1, py - 2, 2, 2);
+    ctx.fillStyle = '#a5a5a9';
+    ctx.fillRect(px + 2, py, 2, 4);
+    ctx.fillRect(px + 3, py - 1, 1, 1);
+    ctx.fillStyle = '#44444a';
+    ctx.fillRect(px, py + 1, 1, 3);
+    ctx.fillRect(px + 1, py + 2, 1, 2);
+  } else if (shape === 1) {
+    // —— 双峰：主峰左 + 副峰右低 ——
+    ctx.fillStyle = '#7d7d82';
+    ctx.fillRect(px, py - 1, 3, 4);
+    ctx.fillStyle = '#8a8a8f';
+    ctx.fillRect(px + 3, py, 2, 3);
+    ctx.fillStyle = '#8d8d8d';
+    ctx.fillRect(px, py - 2, 2, 1);
+    ctx.fillStyle = '#a5a5a9';
+    ctx.fillRect(px + 1, py + 1, 2, 2);
+    ctx.fillRect(px + 4, py + 1, 1, 2);
+    ctx.fillStyle = '#44444a';
+    ctx.fillRect(px, py, 1, 3);
+    ctx.fillRect(px + 2, py + 3, 1, 1);
+  } else {
+    // —— 宽峦：低矮山塬 + 破碎台地 ——
+    ctx.fillStyle = '#78787d';
+    ctx.fillRect(px - 1, py, 6, 3);
+    ctx.fillStyle = '#8d8d8d';
+    ctx.fillRect(px, py - 1, 4, 1);
+    ctx.fillStyle = '#a5a5a9';
+    ctx.fillRect(px + 2, py, 3, 2);
+    ctx.fillStyle = '#44444a';
+    ctx.fillRect(px - 1, py + 2, 1, 2);
+    ctx.fillRect(px + 2, py + 2, 1, 2);
+  }
+  // 岩纹（variant 确定性，形态各异的裂点）
   if (variant % 5 === 0) {
     ctx.fillStyle = 'rgba(30,30,34,0.6)';
     ctx.fillRect(px + 2, py + 3, 1, 1);
     ctx.fillRect(px - 1, py + 2, 1, 1);
+  } else if (variant % 5 === 2) {
+    ctx.fillStyle = 'rgba(30,30,34,0.5)';
+    ctx.fillRect(px + (shape === 2 ? 4 : 1), py + 1, 1, 2);
   }
-  // 雪线（P2：elev/cold 有值走海拔+寒冷度判定；否则保持 variant 哈希原逻辑）
+  // 雪线（海拔+寒冷度判定；无参调用保持 variant 哈希原逻辑）
   const snowy = elev !== undefined
     ? elev > 170 || (cold !== undefined && cold > 0.6 && elev > 150)
     : variant > 150;
   if (snowy) {
+    // 有机雪冠：形态各自的帽形 + variant 确定性垂雪（雪舌沿峰体不规则下延）
     ctx.fillStyle = '#f7f9fb';
-    ctx.fillRect(px + 1, py - 2, 2, 1);
-    ctx.fillRect(px, py - 1, 1, 1);
-    ctx.fillStyle = '#dce8f0';
-    ctx.fillRect(px + 1, py - 1, 2, 1);
+    if (shape === 0) {
+      ctx.fillRect(px + 1, py - 2, 2, 1);
+      ctx.fillRect(px, py - 1, 1, 1);
+      ctx.fillStyle = '#dce8f0';
+      ctx.fillRect(px + 1, py - 1, 2, 1);
+    } else if (shape === 1) {
+      // 双峰各自戴帽：主峰高帽 + 副峰矮帽 —— 雪线随峰顶起伏
+      ctx.fillRect(px, py - 2, 2, 1);
+      ctx.fillRect(px + 3, py - 1, 2, 1);
+      ctx.fillStyle = '#dce8f0';
+      ctx.fillRect(px, py - 1, 2, 1);
+      ctx.fillRect(px + 3, py, 1, 1);
+    } else {
+      // 宽峦：破碎台地雪被（断续横带，非整片白）
+      ctx.fillRect(px, py - 1, 2, 1);
+      ctx.fillRect(px + 3, py - 1, 2, 1);
+      ctx.fillStyle = '#e9f1f6';
+      ctx.fillRect(px, py, 1, 1);
+      ctx.fillRect(px + 4, py, 1, 1);
+    }
+    // 垂雪雪舌：向阳面短、背阳面长 —— 雪线不再是平直一条线
+    ctx.fillStyle = '#f7f9fb';
+    if (hs & 1) { ctx.fillRect(px + 1, py, 1, 1 + ((hs & 2) ? 1 : 0)); }
+    if (hs & 4) { ctx.fillStyle = '#e9f1f6'; ctx.fillRect(px + 3, py, 1, 1); }
+    if (hs % 7 === 0) { ctx.fillStyle = '#f7f9fb'; ctx.fillRect(px, py, 1, 2); } // 西侧长垂雪
+    if (shape === 1 && hs % 3 === 0) { ctx.fillStyle = '#f7f9fb'; ctx.fillRect(px + 4, py + 1, 1, 1); } // 副峰雪舌
+    // 雪檐阴影：帽沿正下 1px 淡蓝影 —— 雪冠有体积而非贴纸
+    ctx.fillStyle = 'rgba(120,140,160,0.45)';
+    ctx.fillRect(px + 1, (py + 1 + ((hs & 1) ? 1 + ((hs & 2) ? 1 : 0) : 0)), 2, 1);
+    // 极寒（极地/火山冬）：雪线整体下压 —— 峰体半埋雪中
+    if (cold !== undefined && cold > 0.85) {
+      ctx.fillStyle = '#eef4f8';
+      ctx.fillRect(px, py + 1, 5, 1);
+      ctx.fillRect(px + 1, py + 2, 3, 1);
+    }
   }
 }
 
@@ -4192,33 +4701,60 @@ export function drawPersonFine(ctx: CanvasRenderingContext2D, u: Unit, civColor:
   if (u.mount) {
     const atk = (u.atk ?? 0) > 0;
     const mh = ph === 1 || ph === 3 ? 1 : 0; // 奔跑起伏
-    const my = fy - mh; // 马背基线
+    const my = fy - mh; // 坐骑背基线
+    // #102 多样坐骑（精绘）：体色三阶取自 MOUNTS + 种属差异部件（尖耳/鹿角/驼峰/狼尾）
+    const md = MOUNTS[(u.mount ?? 1) - 1] ?? MOUNTS[0];
+    const BODY = hurt ? '#ff6b5e' : md.body;
+    const BODY_LIT = hurt ? '#ffc4b8' : md.bodyLit;
+    const BODY_DARK = hurt ? '#c73028' : md.dark;
     // 地面阴影
     ctx.fillStyle = 'rgba(0,0,0,0.28)';
     ctx.fillRect(fx - 7, fy + 1, 14, 1);
-    // —— 马体（身 10x4）——
-    ctx.fillStyle = hurt ? '#ff6b5e' : '#7a4a26';
+    // —— 坐骑体（身 10x4）——
+    ctx.fillStyle = BODY;
     ctx.fillRect(fx - 6, my - 4, 11, 4);
-    ctx.fillStyle = hurt ? '#ffc4b8' : '#8f5e36';
+    ctx.fillStyle = BODY_LIT;
     ctx.fillRect(fx - 6, my - 4, 11, 1); // 背部受光
-    ctx.fillStyle = hurt ? '#c73028' : '#5e3a1e';
+    ctx.fillStyle = BODY_DARK;
     ctx.fillRect(fx - 6, my - 1, 11, 1); // 腹部背阴
-    // 颈 + 头（前伸上扬）
-    ctx.fillStyle = hurt ? '#ff6b5e' : '#7a4a26';
-    ctx.fillRect(fx + 5 * f, my - 6, 3, 3);
-    ctx.fillRect(fx + 7 * f, my - 7, 3, 2);
+    // 颈 + 头（前伸上扬；沙漠驼颈更直立）
+    ctx.fillStyle = BODY;
+    if (md.key === 'camel') {
+      ctx.fillRect(fx + 5 * f, my - 8, 2, 5); // 直立长颈
+      ctx.fillRect(fx + 6 * f, my - 9, 3, 2);
+    } else {
+      ctx.fillRect(fx + 5 * f, my - 6, 3, 3);
+      ctx.fillRect(fx + 7 * f, my - 7, 3, 2);
+    }
     ctx.fillStyle = '#2a1c10';
     ctx.fillRect(fx + 10 * f - (f > 0 ? 0 : 1), my - 7, 1, 1); // 鼻孔
-    ctx.fillStyle = '#4a2c18';
-    ctx.fillRect(fx + 5 * f, my - 8, 1, 1); // 耳
-    // 鬃毛（深棕脊鬃）
-    ctx.fillStyle = '#3a2415';
-    ctx.fillRect(fx + 5 * f, my - 7, 1, 2);
+    // 种属头部部件：狼双尖耳 / 驼鹿掌形角 / 骆驼小耳
+    ctx.fillStyle = md.dark;
+    if (md.key === 'wolf') {
+      ctx.fillRect(fx + 5 * f, my - 8, 1, 2);
+      ctx.fillRect(fx + 7 * f, my - 9, 1, 2); // 双尖耳后掠
+    } else if (md.key === 'elk') {
+      ctx.fillRect(fx + 5 * f, my - 8, 1, 1);
+      ctx.fillRect(fx + 4 * f, my - 10, 1, 2);
+      ctx.fillRect(fx + 6 * f, my - 10, 1, 2);
+      ctx.fillRect(fx + 3 * f, my - 10, 1, 1);
+      ctx.fillRect(fx + 7 * f, my - 10, 1, 1); // 掌形双角（主干 + 双叉）
+    } else {
+      ctx.fillRect(fx + 5 * f, my - 8, 1, 1); // 耳
+    }
+    // 鬃毛（颈脊深色；狼为粗鬃）
+    ctx.fillStyle = md.dark;
+    ctx.fillRect(fx + 5 * f, md.key === 'camel' ? my - 7 : my - 7, 1, 2);
     ctx.fillRect(fx + 4 * f, my - 5, 1, 1);
-    // 尾（臀后飘扬）
-    ctx.fillRect(fx - 7 * f - (f > 0 ? 0 : 2), my - 4, 2, 3);
+    // 尾（臀后飘扬；座狼尾平举后拖）
+    if (md.key === 'wolf') {
+      ctx.fillRect(fx - 8 * f - (f > 0 ? 0 : 2), my - 4, 3, 1);
+      ctx.fillRect(fx - 7 * f - (f > 0 ? 0 : 2), my - 3, 2, 1); // 平举狼尾
+    } else {
+      ctx.fillRect(fx - 7 * f - (f > 0 ? 0 : 2), my - 4, 2, 3);
+    }
     // 四腿（四相步态：对角成对交替）
-    ctx.fillStyle = '#4a2c18';
+    ctx.fillStyle = md.dark;
     if (isMoving) {
       if (ph === 0 || ph === 2) {
         ctx.fillRect(fx - 5, fy - 1, 2, 2); ctx.fillRect(fx + 2, fy - 1, 2, 2);
@@ -4231,11 +4767,16 @@ export function drawPersonFine(ctx: CanvasRenderingContext2D, u: Unit, civColor:
       ctx.fillRect(fx - 5, fy - 1, 2, 2); ctx.fillRect(fx - 2, fy - 1, 2, 2);
       ctx.fillRect(fx + 2, fy - 1, 2, 2); ctx.fillRect(fx + 4, fy - 1, 2, 2);
     }
-    // 鞍毯（王国色 4 宽 + 金边）
+    // 鞍毯（王国色 4 宽 + 金边；#102 沙漠驼双峰驮架在鞍毯两侧）
     ctx.fillStyle = civColor ? rgb(civColor) : '#a86040';
     ctx.fillRect(fx - 2, my - 5, 4, 2);
     ctx.fillStyle = 'rgba(255,217,61,0.85)';
     ctx.fillRect(fx - 2, my - 5, 4, 1);
+    if (md.key === 'camel') {
+      ctx.fillStyle = md.bodyLit;
+      ctx.fillRect(fx - 4, my - 6, 2, 2);
+      ctx.fillRect(fx + 2, my - 6, 2, 2); // 双峰
+    }
     // —— 骑手（马背坐姿）——
     ctx.fillStyle = rgb(pants);
     ctx.fillRect(fx - 2 * f - (f > 0 ? 0 : 1), my - 4, 2, 3); // 垂腿夹马腹
@@ -4904,6 +5445,7 @@ export function drawQuadFine(ctx: CanvasRenderingContext2D, u: Unit, kind: 'wolf
 export function drawChicken(ctx: CanvasRenderingContext2D, u: Unit, frame = 0) {
   const px = u.dpx ?? (u.rx ?? u.x) * 2;
   const py = u.dpy ?? (u.ry ?? u.y) * 2;
+  if (blitSprite(ctx, 'f_chicken', px, py, { frame: ((frame >> 3) & 1), flip: u.flip, shadow: true, hurt: u.hurt > 0 })) return;
   const f = u.flip ? -1 : 1;
   const hurt = u.hurt > 0;
   const body = hurt ? '#ff6b5e' : u.infected ? '#b8e2b4' : '#f6f1e4';
@@ -4937,6 +5479,7 @@ export function drawChicken(ctx: CanvasRenderingContext2D, u: Unit, frame = 0) {
 export function drawPig(ctx: CanvasRenderingContext2D, u: Unit, frame = 0) {
   const px = u.dpx ?? (u.rx ?? u.x) * 2;
   const py = u.dpy ?? (u.ry ?? u.y) * 2;
+  if (blitSprite(ctx, 'f_pig', px, py, { frame: ((frame >> 3) & 1), flip: u.flip, shadow: true, hurt: u.hurt > 0 })) return;
   const f = u.flip ? -1 : 1;
   const hurt = u.hurt > 0;
   const body = hurt ? '#ff6b5e' : u.infected ? '#b8e2b4' : '#e8a8a0';
@@ -4972,6 +5515,7 @@ export function drawPig(ctx: CanvasRenderingContext2D, u: Unit, frame = 0) {
 export function drawRabbit(ctx: CanvasRenderingContext2D, u: Unit, frame = 0) {
   const px = u.dpx ?? (u.rx ?? u.x) * 2;
   const py = u.dpy ?? (u.ry ?? u.y) * 2;
+  if (blitSprite(ctx, 'q_rabbit', px, py, { frame: ((frame >> 3) & 1), flip: u.flip, shadow: true, hurt: u.hurt > 0 })) return;
   const f = u.flip ? -1 : 1;
   const hurt = u.hurt > 0;
   const body = hurt ? '#ff6b5e' : u.infected ? '#b8e2b4' : '#b8b0a4';
@@ -5007,6 +5551,7 @@ export function drawRabbit(ctx: CanvasRenderingContext2D, u: Unit, frame = 0) {
 export function drawFox(ctx: CanvasRenderingContext2D, u: Unit, frame = 0) {
   const px = u.dpx ?? (u.rx ?? u.x) * 2;
   const py = u.dpy ?? (u.ry ?? u.y) * 2;
+  if (blitSprite(ctx, 'q_fox', px, py, { frame: ((frame >> 3) & 1), flip: u.flip, shadow: true, hurt: u.hurt > 0 })) return;
   const f = u.flip ? -1 : 1;
   const hurt = u.hurt > 0;
   const body = hurt ? '#ff6b5e' : u.infected ? '#b8e2b4' : '#d97b3c';
@@ -5043,6 +5588,7 @@ export function drawFox(ctx: CanvasRenderingContext2D, u: Unit, frame = 0) {
 export function drawFish(ctx: CanvasRenderingContext2D, u: Unit, frame = 0) {
   const px = u.dpx ?? (u.rx ?? u.x) * 2;
   const py = u.dpy ?? (u.ry ?? u.y) * 2;
+  if (blitSprite(ctx, 'a_fish', px, py, { frame: ((frame >> 3) & 1), flip: u.flip, shadow: true, hurt: u.hurt > 0 })) return;
   const f = u.flip ? -1 : 1;
   const hurt = u.hurt > 0;
   const jp = (frame + u.id * 13) % 260;
@@ -5073,6 +5619,7 @@ export function drawFish(ctx: CanvasRenderingContext2D, u: Unit, frame = 0) {
 export function drawCrab(ctx: CanvasRenderingContext2D, u: Unit, frame = 0) {
   const px = u.dpx ?? (u.rx ?? u.x) * 2;
   const py = u.dpy ?? (u.ry ?? u.y) * 2;
+  if (blitSprite(ctx, 'a_crab', px, py, { frame: ((frame >> 3) & 1), flip: u.flip, shadow: true, hurt: u.hurt > 0 })) return;
   const hurt = u.hurt > 0;
   const body = hurt ? '#ff6b5e' : u.infected ? '#b8e2b4' : '#d94a3a';
   // 步足 ×3（暗红；两侧交替 —— 横行步态）
@@ -5101,6 +5648,7 @@ export function drawCrab(ctx: CanvasRenderingContext2D, u: Unit, frame = 0) {
 export function drawTurtle(ctx: CanvasRenderingContext2D, u: Unit, frame = 0) {
   const px = u.dpx ?? (u.rx ?? u.x) * 2;
   const py = u.dpy ?? (u.ry ?? u.y) * 2;
+  if (blitSprite(ctx, 'a_turtle', px, py, { frame: ((frame >> 3) & 1), flip: u.flip, shadow: true, hurt: u.hurt > 0 })) return;
   const f = u.flip ? -1 : 1;
   const hurt = u.hurt > 0;
   const shell = hurt ? '#ff6b5e' : u.infected ? '#b8e2b4' : '#4a7a3a';
@@ -5133,6 +5681,7 @@ export function drawTurtle(ctx: CanvasRenderingContext2D, u: Unit, frame = 0) {
 export function drawShark(ctx: CanvasRenderingContext2D, u: Unit, frame = 0) {
   const px = u.dpx ?? (u.rx ?? u.x) * 2;
   const py = u.dpy ?? (u.ry ?? u.y) * 2;
+  if (blitSprite(ctx, 'a_shark', px, py, { frame: ((frame >> 3) & 1), flip: u.flip, shadow: true, hurt: u.hurt > 0 })) return;
   const hurt = u.hurt > 0;
   const fin = hurt ? '#ff6b5e' : '#5a6a78';
   // 背鳍（露出水面的三角：鳍柱 + 后坡）

@@ -158,6 +158,22 @@ function personScene(name, opt, civColor = CIV0, t = 1000) {
   sprScene(name, 'drawPerson', (ctx) => SP.drawPerson(ctx, u, civColor, t));
   scen[scen.length - 1].in = { u: dumpU(u), raceVis: dumpVis(u), civColor: civColor ? civColor.map((c) => c) : null, t };
 }
+// #100 巨人场景：巨人专属分支废除后，render 层以 1.45× 外层缩放绘同一标准光栅
+// （锚定脚底 (px, py+3)，与侏儒 0.72× 同机制）—— 黄金录制同构包裹，保巨人视觉覆盖
+function giantScene(name, opt, civColor = CIV0, t = 1000) {
+  const u = mkU(opt);
+  sprScene(name, 'drawPerson', (ctx) => {
+    const px = (u.dpx ?? u.rx ?? u.x) * 2;
+    const py = (u.dpy ?? u.ry ?? u.y) * 2;
+    ctx.save();
+    ctx.translate(px, py + 3);
+    ctx.scale(1.45, 1.45);
+    ctx.translate(-px, -(py + 3));
+    SP.drawPerson(ctx, u, civColor, t);
+    ctx.restore();
+  });
+  scen[scen.length - 1].in = { u: dumpU(u), raceVis: dumpVis(u), civColor: civColor ? civColor.map((c) => c) : null, t, giant: 1 };
+}
 function personFineScene(name, opt, civColor = CIV0, t = 1000, crown = false) {
   const u = mkU(opt);
   sprScene(name, 'drawPersonFine', (ctx) => SP.drawPersonFine(ctx, u, civColor, t, crown));
@@ -223,12 +239,12 @@ mtnScene('MT06_nosnow_elevcold', 40, 150, 0.5); // 双门不过 → 无雪
 personScene('P01_human_civ', { civ: 0 });                       // 静止基态（t=1000 breath0）
 personScene('P02_human_civ_flip', { civ: 0, flip: 1 });
 personScene('P03_human_nociv', {});                             // 无王国默认衣
-personScene('P04_giant', { civ: 0, trait: 'giant' });           // 巨人整身放大
-personScene('P05_giant_musket', { civ: 0, trait: 'giant', wep: 'musket' });
-personScene('P06_giant_musket_atk', { civ: 0, trait: 'giant', wep: 'musket', atk: 5 }); // 枪口焰
-personScene('P07_giant_laser', { civ: 0, trait: 'giant', wep: 'laser_rifle' });         // 能量槽 t>>3 偶
-personScene('P08_giant_laser_atk', { civ: 0, trait: 'giant', wep: 'laser_rifle', atk: 5 }); // 青束尖
-personScene('P09_giant_sword_atk', { civ: 0, trait: 'giant', wep: 'sword3', atk: 5 });  // 举剑
+giantScene('P04_giant', { civ: 0, trait: 'giant' });           // 巨人 1.45× 外层缩放（#100 新机制）
+giantScene('P05_giant_musket', { civ: 0, trait: 'giant', wep: 'musket' });
+giantScene('P06_giant_musket_atk', { civ: 0, trait: 'giant', wep: 'musket', atk: 5 }); // 枪口焰
+giantScene('P07_giant_laser', { civ: 0, trait: 'giant', wep: 'laser_rifle' });         // 能量槽 t>>3 偶
+giantScene('P08_giant_laser_atk', { civ: 0, trait: 'giant', wep: 'laser_rifle', atk: 5 }); // 青束尖
+giantScene('P09_giant_sword_atk', { civ: 0, trait: 'giant', wep: 'sword3', atk: 5 });  // 举剑
 personScene('P10_goblin', { civ: 0, race: 20 });                // 哥布林矮一号+大耳
 personScene('P11_zombie', { civ: 0, race: 5 });                 // 僵尸前伸臂+腐发
 personScene('P12_elf', { civ: 0, race: 1 });                    // 尖耳
@@ -363,33 +379,50 @@ function styleOf(s, i) { return s.ops[i] && s.ops[i].s ? s.ops[i].s[0] : null; }
   const tr1 = findS('TR01_winter_snow');
   ok(tr1.ops.every((o) => o.o === 'fillRect'), 'TR01 全 fillRect');
   ok(styleOf(tr1, 0) === 'rgba(0,0,0,0.22)', 'TR01 根影开头 rgba(0,0,0,0.22)');
-  ok(nRect(findS('TR02_winter_nosnow')) === 5, `TR02 冬秃 5 rect got ${nRect(findS('TR02_winter_nosnow'))}`);
-  ok(nRect(findS('TR01_winter_snow')) === 7, `TR01 冬雪 7 rect got ${nRect(findS('TR01_winter_snow'))}`);
-  ok(nRect(findS('TR03_autumn_gold_dark')) === 8, `TR03 秋金 8 rect(含 2 落叶) got ${nRect(findS('TR03_autumn_gold_dark'))}`);
-  ok(nRect(findS('TR04_autumn_red_light')) === 6, `TR04 秋红无落叶 6 rect got ${nRect(findS('TR04_autumn_red_light'))}`);
-  ok(nRect(findS('TR06_spring_sakura')) === 7, `TR06 樱 7 rect got ${nRect(findS('TR06_spring_sakura'))}`);
+  ok(nRect(findS('TR02_winter_nosnow')) === 8, `TR02 冬秃 8 rect（#102 半单位树）got ${nRect(findS('TR02_winter_nosnow'))}`);
+  ok(nRect(findS('TR01_winter_snow')) === 11, `TR01 冬雪 11 rect（#102）got ${nRect(findS('TR01_winter_snow'))}`);
+  ok(nRect(findS('TR03_autumn_gold_dark')) === 13, `TR03 秋金 13 rect（#102 三层冠+描边）got ${nRect(findS('TR03_autumn_gold_dark'))}`);
+  ok(nRect(findS('TR04_autumn_red_light')) === 11, `TR04 秋红无落叶 11 rect（#102）got ${nRect(findS('TR04_autumn_red_light'))}`);
+  ok(nRect(findS('TR06_spring_sakura')) === 11, `TR06 樱 11 rect（#102）got ${nRect(findS('TR06_spring_sakura'))}`);
   const tr9 = findS('TR09_summer_dark_hi');
-  ok(tr9.ops[3].s && tr9.ops[3].s[0] === '#6fc04a', 'TR09 %5==0 高光亮档 #6fc04a @op3');
+  ok(tr9.ops.some((o) => o.s && o.s[0] === '#6fc04a'), 'TR09 %5==0 高光亮档 #6fc04a（#102 起用 some 定位）');
   // 山：真值 MT01(40) 基态含岩纹（40%5==0）9 rect；雪线 +3
-  ok(nRect(findS('MT01_base_nosnow')) === 9, `MT01 基态 9 rect got ${nRect(findS('MT01_base_nosnow'))}`);
+  ok(nRect(findS('MT01_base_nosnow')) === 10, `MT01 基态 10 rect（#101b 地形轮三形态山）got ${nRect(findS('MT01_base_nosnow'))}`);
   ok(nRect(findS('MT02_rock')) === 9, 'MT02 岩纹 9（45%5==0 同样触发岩纹，与基态等量）');
-  ok(nRect(findS('MT04_snow_elev')) === 12, 'MT04 海拔雪线 12（9+3）');
-  ok(nRect(findS('MT06_nosnow_elevcold')) === 9, 'MT06 双门不过无雪 9');
-  // 人形：P01 真值 9 rect（阴影/腮2/躯干/腮2/发/肤/瞳）；裤色 rgb(34,55,84)=mix(mix(蓝,[30,30,30],.25),[20,18,14],.55)
+  ok(nRect(findS('MT04_snow_elev')) === 15, `MT04 海拔雪线 15（10+5，#101b 地形轮三形态雪被）got ${nRect(findS('MT04_snow_elev'))}`);
+  ok(nRect(findS('MT06_nosnow_elevcold')) === 10, 'MT06 双门不过无雪 10（#101b 地形轮）');
+  // 人形（#102 半单位重制 13×14）：基态 47 rect = 阴影1 + 网格38 + 腿2 + 靴2（腿 2 宽）
+  // （种族计数 = 探针 scripts/probe-person-counts.mjs 实测；#100 8×10 断言全数退役）
   const p1 = findS('P01_human_civ');
   ok(styleOf(p1, 0) === 'rgba(0,0,0,0.28)', 'P01 阴影 rgba(0,0,0,0.28)');
-  ok(styleOf(p1, 1) === 'rgb(34,55,84)', `P01 裤色 got ${styleOf(p1, 1)}`);
-  ok(nRect(p1) === 9, `P01 基态 9 rect got ${nRect(p1)}`);
+  ok(styleOf(p1, 1) === '#1a1613', `P01 网格描边 #1a1613 @op1 got ${styleOf(p1, 1)}`);
+  ok(styleOf(p1, 3) === '#5b3a1e', `P01 人类褐发 #5b3a1e @op3 got ${styleOf(p1, 3)}`);
+  ok(nRect(p1) === 48, `P01 基态 48 rect（#103 合并平民肩囊 +1）got ${nRect(p1)}`);
+  ok(nRect(findS('P02_human_civ_flip')) === 48, `P02 翻转同 48（镜像网格）got ${nRect(findS('P02_human_civ_flip'))}`);
+  // 七杰种族（哥布林/僵尸共用底座但特征件各异）
+  ok(nRect(findS('P10_goblin')) === 50, `P10 哥布林大耳 50 got ${nRect(findS('P10_goblin'))}`);
+  ok(nRect(findS('P11_zombie')) === 49, `P11 僵尸前伸臂 49 got ${nRect(findS('P11_zombie'))}`);
+  ok(nRect(findS('P12_elf')) === 50, `P12 精灵尖耳 50 got ${nRect(findS('P12_elf'))}`);
+  ok(nRect(findS('P13_dwarf')) === 53, `P13 矮人宽体+帽+颌须2+胸须 53 got ${nRect(findS('P13_dwarf'))}`);
+  ok(nRect(findS('P14_orc')) === 50, `P14 兽人獠牙 50 got ${nRect(findS('P14_orc'))}`);
+  ok(nRect(findS('P15_bandit')) === 50, `P15 强盗兜帽 50 got ${nRect(findS('P15_bandit'))}`);
+  ok(findS('P13_dwarf').ops.some((o) => o.s && o.s[0] === '#c96a15'), 'P13 矮人须 #c96a15');
+  ok(findS('P14_orc').ops.some((o) => o.s && o.s[0] === '#f2ead8'), 'P14 獠牙 #f2ead8');
+  ok(findS('P15_bandit').ops.some((o) => o.s && o.s[0] === '#3a342c'), 'P15 兜帽 #3a342c');
+  // 巨人 = 标准光栅 + 1.45× 外层缩放（#100：135 行专属巨躯分支废除，与侏儒 0.72× 同机制）
   const p4 = findS('P04_giant');
-  ok(styleOf(p4, 0) === 'rgba(0,0,0,0.3)', 'P04 巨人阴影 0.3');
-  ok(nRect(findS('P13_dwarf')) === nRect(findS('P01_human_civ')) + 2, `P13 矮人+盔须 2 rect（铜盔/须各 1）`);
+  ok(p4.ops.some((o) => o.o === 'scale'), 'P04 巨人外层 scale 变换在场');
+  const p4f = p4.ops.find((o) => o.o === 'fillRect');
+  ok(!!p4f && p4f.s[0] === 'rgba(0,0,0,0.28)', `P04 巨人标准阴影 0.28（专属分支废除）got ${p4f && p4f.s[0]}`);
+  ok(nRect(p4) === nRect(p1), `P04 巨人 rect 与凡人同图（${nRect(p4)}）`);
   const p16 = findS('P16_lizard_tailup');
-  ok(nRect(p16) === 13, `P16 蜥蜴摆尾 13 rect got ${nRect(p16)}`);
-  ok(styleOf(p16, p16.ops.length - 1) === '#2c5e24', 'P16 摆尾 #2c5e24 收尾');
+  ok(nRect(p16) === 51, `P16 蜥蜴吻+摆尾 51 rect got ${nRect(p16)}`);
+  ok(p16.ops.some((o) => o.s && o.s[0] === 'rgb(79,158,58)'), 'P16 吻/尾(蜥蜴肤) rgb(79,158,58)');
+  ok(styleOf(p16, p16.ops.length - 1) === '#8a6a3c', `P16 平民行囊 #8a6a3c 收尾（#102 徽标殿后）got ${styleOf(p16, p16.ops.length - 1)}`);
   const p17 = findS('P17_elder');
   ok(p17.ops.some((o) => o.s && o.s[0] === '#c9c5bd'), 'P17 长者灰发 #c9c5bd');
   const p33 = findS('P33_vis_full');
-  ok(nRect(p33) === 16, `P33 涌现全标记 16 rect got ${nRect(p33)}`);
+  ok(nRect(p33) === 54, `P33 涌现全标记 54 rect（#103 合并徽标 +1）got ${nRect(p33)}`);
   ok(p33.ops.some((o) => o.s && o.s[0] === '#7df9ff'), 'P33 荧光瞳 #7df9ff');
   ok(p33.ops.some((o) => o.s && o.s[0] === '#e9e5c9'), 'P33 角色移 shiftColor(#e8dcc8,-0.08)');
   ok(p33.ops.some((o) => o.s && o.s[0] === '#e19368'), 'P33 头冠色移 shiftColor(#cf3f2e,+0.1)');
@@ -419,14 +452,15 @@ function styleOf(s, i) { return s.ops[i] && s.ops[i].s ? s.ops[i].s[0] : null; }
   const c1 = findS('C01_caravan_civ');
   ok(c1.ops.some((o) => o.s && o.s[0] === 'rgba(0,0,0,0.25)'), 'C01 车辙影 0.25');
   ok(c1.ops.some((o) => o.s && o.s[0] === '#d9a94e'), 'C01 麻袋金');
-  // 五族
-  ok(nRect(findS('S01_sheep')) === 2, 'S01 羊 2 rect');
-  ok(nRect(findS('S04_wolf')) === 2, 'S04 狼 2 rect');
-  ok(nRect(findS('S07_snowwolf')) === 4, 'S07 雪狼 4 rect');
-  ok(nRect(findS('S09_bear')) === 3, 'S09 熊 3 rect');
-  ok(nRect(findS('S10_deer')) === 6, 'S10 鹿 6 rect');
+  // 五族（#93 质感地基重制：1px 描边壳 + 双色体积 + 眼/耳/鼻 + 碎步 —— rect 数 = 探针 scripts/probe-sprite-counts.mjs 实测）
+  ok(nRect(findS('S01_sheep')) === 28, `S01 羊 28 rect（#102 半单位 12×8）got ${nRect(findS('S01_sheep'))}`);
+  ok(nRect(findS('S04_wolf')) === 29, `S04 狼 29 rect（#102 14×8）got ${nRect(findS('S04_wolf'))}`);
+  ok(nRect(findS('S07_snowwolf')) === 29, `S07 雪狼 29 rect（#102）got ${nRect(findS('S07_snowwolf'))}`);
+  ok(nRect(findS('S09_bear')) === 37, `S09 熊 37 rect（#102 16×9+圆耳）got ${nRect(findS('S09_bear'))}`);
+  ok(nRect(findS('S10_deer')) === 33, `S10 鹿 33 rect（#102 15×10 角+白臀）got ${nRect(findS('S10_deer'))}`);
   const s2 = findS('S02_sheep_infected');
-  ok(s2.ops[0].s && s2.ops[0].s[0] === '#b8e2b4', 'S02 感染绿 #b8e2b4 @op0');
+  ok(s2.ops[0].s && s2.ops[0].s[0] === '#1a1613', 'S02 描边壳 #1a1613 @op0（#93 起 1px 轮廓先行）');
+  ok(s2.ops.some((o) => o.s && o.s[0] === '#b8e2b4'), 'S02 感染绿 #b8e2b4（#102 起用 some 定位）');
 }
 console.log('[GEN RENDER2] scen=' + scen.length);
 console.log('[GEN RENDER2] sanity ' + (assertN - assertFail) + '/' + assertN + (assertFail === 0 ? ' PASS' : ' FAIL'));

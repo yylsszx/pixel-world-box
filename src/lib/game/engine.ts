@@ -1,6 +1,6 @@
 // ============ WorldBox Replica — Simulation Engine ============
 import type { Army, ArmyState, Building, CasusKind, Civ, CivBrain, CivDirectiveKind, Cyclone, Directive, DirectiveKind, Effect, EmergentWeapon, FxPrefs, Gene, GroundItem, ItemDef, ItemKind, BloodDecal, CorpseDecal, OverlayMode, RaceDef, RaceId, SaveData, SaveDataV1, SaveDataV2, SoundKind, SpeciesEco, StatsSnapshot, ToastMsg, TriggerCond, TriggerDef, TriggerRow, Unit, WarInfo, WeaponDefense, WeaponDoctrine, WorldEvent, WorldEventKind, WorldLaws, WorldWarState, Alliance, Family } from './types';
-import { T, R, RACES, TRAITS, CIV_RACES, DEFAULT_LAWS, ITEM_DEFS, describeCond, JOBS, JOB_KEY, BUILDING_DEFS, BUILD_KINDS, CAPTURABLE, SLOT_FIELD, SLOT_ORDER, RARITY_META, BEST_BY_SLOT, CASUS_META, RACE_REL_BASE, ALLIANCE_COLORS, WONDERS } from './types';
+import { T, R, RACES, TRAITS, CIV_RACES, DEFAULT_LAWS, ITEM_DEFS, describeCond, JOBS, JOB_KEY, BUILDING_DEFS, BUILD_KINDS, CAPTURABLE, SLOT_FIELD, SLOT_ORDER, RARITY_META, BEST_BY_SLOT, CASUS_META, RACE_REL_BASE, ALLIANCE_COLORS, WONDERS, MOUNTS } from './types';
 import { EVO_KIND_META, applyEmTechMods, describeVis, inventIdea, inventTech, inventTrait, invalidateVisCache, mutateVis, tupleToVis, visFromGene, visToTuple } from './emergence';
 import type { EmModKey, EmTech, EvoKind, EvoNode, IdeaDef, VisGenome } from './emergence';
 import {
@@ -10,7 +10,7 @@ import {
   WATER_TIER_RGB, DEEP_TIER_RGB, SOFT_TERRAIN,
 } from './constants';
 import { generateWorld, type WorldGenParams } from './worldgen';
-import { mulberry32, hash2 } from './noise';
+import { mulberry32, hash2, fbm } from './noise';
 import { civName, unitName, roman, armyNameByJobs, battleFieldName } from './names';
 import { TECHS, TECH_BY_KEY, GOV_DEFS, modsOfTechs, NEUTRAL_MODS, TECH_CATS } from './tech';
 import type { TechMods } from './tech';
@@ -254,6 +254,8 @@ export class GameEngine {
   worldWar: WorldWarState = GameEngine.IDLE_WORLD_WAR();
   /** 停战协议表：pairKey → 休战截止 tick（期间不重启战端；到期自动重燃） */
   wwTruce = new Map<string, number>();
+  /** 力竭斡旋防抖：本轮大战中已受过斡旋（无论成败）的 civId（引擎态不序列化；大战启停/新世界/读档清空——最坏情况读档后重斡一次，无害） */
+  wwMediated = new Set<number>();
   /** 阵营对撞播报标记（本轮大战内首次「两个联盟的参战国互相开战」叙事；-1 = 未播） */
   wwClashAnnounced = -1;
   /** 核弹发射全局冷却 tick（两次核打击至少间隔 15 年，防核弹洗地） */
@@ -277,6 +279,40 @@ export class GameEngine {
   riverDir = new Uint8Array(W * H);
   /** 河道 tile 索引集合（与 riverDir 同步，渲染时快速迭代） */
   riverTiles = new Set<number>();
+
+  // ---------------- #102 领土可视化（默认视图国界线） ----------------
+  /** 领土版本号：owner 任一变更时 +1（渲染层据此懒重建国界缓存） */
+  territoryVersion = 0;
+  /** 国界缓存版本（-1 = 未初始化，与 territoryVersion 不一致时重扫） */
+  private borderVersion = -1;
+  /** 国界 tile → 领主 civId（与四邻异主的边界格；渲染层每帧迭代此小集合画面界线） */
+  borderTiles = new Map<number, number>();
+
+  /** owner 变更后调用：标记国界缓存过期 */
+  touchTerritory() {
+    this.territoryVersion++;
+  }
+
+  /** 懒重建国界缓存（渲染帧消费：版本不一致才全量重扫 40k 格，正常帧零成本） */
+  ensureBorders() {
+    if (this.borderVersion === this.territoryVersion) return;
+    this.borderVersion = this.territoryVersion;
+    this.borderTiles.clear();
+    for (let y = 0; y < H; y++) {
+      const row = y * W;
+      for (let x = 0; x < W; x++) {
+        const i = row + x;
+        const o = this.owner[i];
+        if (o < 0) continue;
+        // 四邻任一异主（含无主）→ 边界格
+        if (
+          (x > 0 && this.owner[i - 1] !== o) || (x < W - 1 && this.owner[i + 1] !== o) ||
+          (y > 0 && this.owner[i - W] !== o) || (y < H - 1 && this.owner[i + W] !== o)
+        ) this.borderTiles.set(i, o);
+      }
+    }
+  }
+
 
   // ---------------- 深度打磨：水深/道路/贸易 ----------------
   /** 水深分级场：WATER → 0 浅礁/1 近岸/2 开阔；DEEP → 3 陆架/4 深渊（渲染取色分层） */
@@ -712,6 +748,8 @@ export class GameEngine {
   /** 气候场（生成时量化，读档时按 seed 重算——不入存档） */
   tempMap: Uint8Array<ArrayBuffer> = new Uint8Array(W * H);
   moistMap: Uint8Array<ArrayBuffer> = new Uint8Array(W * H);
+  /** 海拔场（#101 子像素起伏明暗；同 seed 确定性重算，不入存档） */
+  heightMap: Uint8Array<ArrayBuffer> = new Uint8Array(W * H);
   /** 矿脉场（v0.76 地下开发：0 无 / 1 铁 / 2 金 / 3 水晶 / 4 珊瑚——
    *  由地形+seed 确定性重导出（与气候场同一哲学，刻意不入存档，旧档读档自愈） */
   ore: Uint8Array<ArrayBuffer> = new Uint8Array(W * H);
@@ -830,8 +868,7 @@ export class GameEngine {
     this.variant = gen.variant;
     this.tempMap = gen.temp;
     this.moistMap = gen.moist;
-    this.overlayDirty = true;
-    this.owner = new Int16Array(W * H).fill(-1);
+    this.heightMap = gen.heights;
     this.building = new Uint8Array(W * H);
     this.fire = new Uint8Array(W * H);
     this.radiate = new Uint8Array(W * H);
@@ -911,6 +948,7 @@ export class GameEngine {
     // 终极世界大战重置（新世界无战火）
     this.worldWar = GameEngine.IDLE_WORLD_WAR();
     this.wwTruce.clear();
+    this.wwMediated.clear();
     this.wwLastNukeTick = -600;
     this.wwLastAntiTick = -1200;
     this.wwFrenzyAnnounced = -1;
@@ -1061,6 +1099,7 @@ export class GameEngine {
     if ((isWater(t) || t === T.LAVA) && this.owner[i] >= 0) {
       this.owner[i] = -1;
       this.markDirty(i);
+      this.touchTerritory();
     }
     if ((isWater(t) || t === T.LAVA) && this.building[i] > 0) {
       this.destroyBuilding(i);
@@ -1444,12 +1483,15 @@ export class GameEngine {
       parity: this.unitSeq % 2,
       dead: false,
     };
-    // —— 骑兵（时代深化）：驯马科技后战士 30% 概率跨马从军（速度×1.45 冲锋伤害×1.2 已计入属性；
+    // —— 骑兵（时代深化）：驯马科技后战士 30% 概率跨骑从军（速度/冲锋伤害按坐骑种类计入属性；
     //    Rust 批内核零感知——mount 只是形态标记，属性在出生时算定）——
+    //    #102 多样坐骑：雪原→座狼、密林→驼鹿、沙漠→沙漠驼、其余→战马（各国军容随疆域风土而异）
     if (def.isCiv && civ >= 0 && (tm?.cav ?? 0) > 0 && job === JOB_KEY.warrior && this.rng() < 0.3) {
-      u.mount = 1;
-      u.speed *= 1.45;
-      u.dmg *= 1.2;
+      const mk = this.pickMountKind(x, y, this.rng());
+      const md = MOUNTS[mk];
+      u.mount = mk + 1;
+      u.speed *= md.speedMul;
+      u.dmg *= md.dmgMul;
     }
     this.units.push(u);
     WBB.touchRow(this.units.length - 1); // Stage 3+：新行 meta 列行级增量灌入
@@ -1857,7 +1899,8 @@ export class GameEngine {
     const civ = this.civs[civId];
     if (!civ || !civ.alive) return;
     this.owner[i] = civId;
-    this.gridsVersion++; // 【性能 v77】
+    this.gridsVersion++; // 【性能 v77】owner 变更 → wasm 网格镜像同步
+    this.touchTerritory();
     // 占领层同步清除（转正/割让/新占都走主权移交，不留虚界残影）
     if (this.occCiv[i] !== -1) { this.occCiv[i] = -1; this.occStr[i] = 0; this.occSet.delete(i); }
     civ.tiles.push(i);
@@ -2824,6 +2867,7 @@ export class GameEngine {
         this.markDirty(i);
       }
     }
+    this.touchTerritory();
     civ.tiles = [];
     civ.frontier = [];
     for (const b of [...this.buildings]) {
@@ -2870,6 +2914,7 @@ export class GameEngine {
       }
     }
     keep.tiles.push(...newTiles);
+    if (newTiles.length > 0) this.touchTerritory();
     gone.tiles = [];
     gone.frontier = [];
     for (const bd of this.buildings) {
@@ -3225,6 +3270,8 @@ export class GameEngine {
     if (this.tickCount % 240 === 21) this.nature.tectonicTick();
     // —— 自然引擎：地质演变（每 600 tick：造山/侵蚀/沉积/火山喷发/裂谷）——
     if (this.tickCount % 600 === 31) this.nature.geologyTick();
+    // —— 自然引擎：植被演替（#101：每 600 tick 森林扩张/焦土返青/荒漠龟进，与地质错峰）——
+    if (this.tickCount % 600 === 41) this.nature.vegetationTick();
     // —— 深时引擎：洋流环流（每 120 tick：风应力+科氏 Jacobi 流函数 → 西向强化暖流）——
     if (this.tickCount % 120 === 15) this.worldsim.oceanTick();
     // —— 天使光环（引擎级通道：和平野生单位被 rust 批内核接管不经 updateUnit，
@@ -5611,6 +5658,7 @@ export class GameEngine {
           this.gridsVersion++; // 【性能 v77】
           this.civs[toCiv].tiles.push(i);
           this.markDirty(i);
+          this.touchTerritory();
         }
         // 建筑易帜或焚毁
         if (this.building[i] > 0) {
@@ -7166,6 +7214,7 @@ export class GameEngine {
         this.gridsVersion++; // 【性能 v77】
         rebel.tiles.push(i);
         this.markDirty(i);
+        this.touchTerritory();
       } else {
         keep.push(i);
       }
@@ -7635,6 +7684,19 @@ export class GameEngine {
     if (def.coldBlood && this.nature.season === 3) step *= 0.6;
     // 深度打磨：道路行军加成 — 土路上的军队/商队/平民提速 45%（路网价值）
     if (this.road[idx(Math.floor(u.x), Math.floor(u.y))] > 0) step *= 1.45;
+    // —— #102 领土纪律：深入他国疆土步履迟疑 —— 和平邻邦微滞（×0.92），交战国腹地非战斗单位严重减速（×0.7）
+    //    （个体行为与领土版图从此联动：国界不再只是背景色，而是真实的行为约束）
+    if (u.civ >= 0) {
+      const o = this.owner[idx(Math.floor(u.x), Math.floor(u.y))];
+      if (o >= 0 && o !== u.civ) {
+        const job = u.job ?? 0;
+        if (this.atWar(u.civ, o)) {
+          if (job !== 2 && job !== 3) step *= 0.7; // 战时敌境：平民/农民/商人寸步难行，军队照常推进
+        } else {
+          step *= 0.92; // 和平过境：文书盘查的微滞
+        }
+      }
+    }
     const nx = u.x + (dx / d) * step;
     const ny = u.y + (dy / d) * step;
     if (dx !== 0) u.flip = dx < 0;
@@ -7699,6 +7761,17 @@ export class GameEngine {
       u.tx = Math.max(1, Math.min(W - 2, u.x + (this.rng() * 2 - 1) * 6));
       u.ty = Math.max(1, Math.min(H - 2, u.y + (this.rng() * 2 - 1) * 6));
     }
+  }
+
+  /** #102 群系配坐骑：雪原/冻土→座狼、密林→驼鹿、沙海→沙漠驼、其余→战马 */
+  pickMountKind(x: number, y: number, r: number): number {
+    const cx = Math.max(0, Math.min(W - 1, Math.floor(x)));
+    const cy = Math.max(0, Math.min(H - 1, Math.floor(y)));
+    const t = this.terrain[cy * W + cx];
+    if (t === T.SNOW) return 1; // 座狼（雪原猎手）
+    if (t === T.FOREST) return r < 0.55 ? 2 : 0; // 驼鹿为主（林海巨兽）
+    if (t === T.SAND) return 3; // 沙漠驼（沙海之舟）
+    return 0; // 战马
   }
 
   // ---------------- civs sim ----------------
@@ -8035,9 +8108,11 @@ export class GameEngine {
           if (job === 0 || job === 1 || job === 5) { this.setJob(u, 2); n++; }
         }
       }
-      // territory expansion — 2 tiles per civ every 5 ticks（无人不扩张：无民何以为国）；扩张令期间加速 3 倍
+      // territory expansion —— #102：扩张速率 ∝ 人口（大国拓野快、小国慢——版图与国力同步）
+      // 无人不扩张（无民何以为国）；扩张令期间加速 3 倍
       const expandBoost = this.activeDirective(civ.id, 'expand') ? 3 : 1;
-      if (this.laws.cityGrowth && civ.pop > 0) for (let k = 0; k < 2 * expandBoost; k++) {
+      const claims = (1 + Math.min(3, Math.floor(civ.pop / 15))) * expandBoost; // 1-4 基速 × 令旨倍率
+      if (this.laws.cityGrowth && civ.pop > 0) for (let k = 0; k < claims; k++) {
         if (civ.frontier.length === 0) break;
         const fi = Math.floor(this.rng() * civ.frontier.length);
         const i = civ.frontier[fi];
@@ -8136,7 +8211,7 @@ export class GameEngine {
     WBB.touchMeta(); // Stage 3：军团编入 army 列收口
     if (!civ.alive || civ.pop < 10) return null;
     if (this.tickCount < (civ.armyCd ?? 0)) return null;
-    const armyCap = Math.max(1, Math.round(((this.activeDirective(civ.id, 'legion') ? Math.max(3, this.activeDirective(civ.id, 'legion')!.param) : 2) + this.techModsOf(civ.id).armyMax + (this.govOf(civ.id) === 4 ? 1 : 0)) * (0.75 + (RACES[civ.race]?.aggr ?? 0.5) * 0.5)));
+    const armyCap = Math.max(1, Math.round(((this.activeDirective(civ.id, 'legion') ? Math.max(3, this.activeDirective(civ.id, 'legion')!.param) : 2) + this.techModsOf(civ.id).armyMax + (this.govOf(civ.id) === 4 ? 1 : 0) + (this.wwClashBoost(civ.id) ? 1 : 0)) * (0.75 + (RACES[civ.race]?.aggr ?? 0.5) * 0.5))); // 对撞阵营扩军动员 +1
     if (this.armies.filter((a) => a.civ === civ.id).length >= armyCap) return null;
     // 目标敌国：指定或取交战中最近且尚有建筑者
     let enemyId = targetCiv ?? -1;
@@ -8163,9 +8238,11 @@ export class GameEngine {
     }
     // —— 战时紧急征召（levy）：兵源不足时征募集结点附近的平民执戈 ——
     if (near.length < GameEngine.ARMY_MIN && this.civAtWar(civ.id)) {
+      // —— 阵营对撞扩军动员（v0.81 warSurge）：对撞阵营的参战国征召名额 +2（克制档）——
+      const levyCap = GameEngine.ARMY_MIN + 4 + (this.wwClashBoost(civ.id) ? 2 : 0);
       const levy: Unit[] = [];
       for (const u of this.units) {
-        if (levy.length >= GameEngine.ARMY_MIN + 4) break;
+        if (levy.length >= levyCap) break;
         if (u.dead || u.civ !== civ.id || u.boat || u.army != null) continue;
         const job = u.job ?? 0;
         if (job !== 0) continue;
@@ -10021,15 +10098,15 @@ export class GameEngine {
 
   /** 停战（统一入口：纪事 + 战败耻辱记忆 + 战争创伤残留 + 未竟战争旨意提前结算）。
    *  postRel：战后关系（25=常态；10=冷和平；5=心怀怨咀；40=神谕和解） */
-  makePeace(a: number, b: number, text: string, postRel = 25) {
+  makePeace(a: number, b: number, text: string, postRel = 25, opts?: { white?: boolean }) {
     const key = pairKey(a, b);
     // —— 签约宽慰（#35）：停战如释重负——双方民心小幅振作（战争阴霾散去的一刻）
     for (const id of [a, b]) {
       const cv = this.civs[id];
       if (cv?.alive) cv.stability = Math.min(100, (cv.stability ?? 70) + 2);
     }
-    // —— 动态战线停战结算：高强度占领成既成事实（割让），低强度归还 ——
-    const fr = this.settleFront(a, b);
+    // —— 动态战线停战结算：高强度占领成既成事实（割让），低强度归还（白色和约跳过——斡旋调停不以国土为代价） ——
+    const fr = opts?.white ? { ceded: 0, tiles: [] as number[] } : this.settleFront(a, b);
     if (fr.ceded > 0) {
       const taker = this.civs[a]?.alive ? this.civs[a] : this.civs[b];
       if (taker) this.addEvent('occupy', `停战协议承认既成事实：${fr.ceded} 格战占领土正式易帜`, { colorHex: taker.colorHex });
@@ -10875,10 +10952,52 @@ export class GameEngine {
   }
 
   /**
+   * 力竭斡旋（#95）：力竭国退出前的最后一线生机——中立富国或天降神谕介入调停。
+   * 斡旋者：中立富国（非参战国、人口 ≥ 力竭国当前 3 倍且 ≥60、每轮取最富者）；无适格者时 20% 概率天降神谕。
+   * 成功（富国 50% / 神谕 35%）：全线白色停战——不割地（makePeace white 跳过 settleFront）、
+   *   无联盟凝聚力损失、该国留在战争中休战 15 年（wwTruce 到期战端重燃，大战继续）。
+   * 失败：照常力竭退出（仅补播斡旋失败事件）。
+   * 防抖：本轮大战每国仅一次斡旋机会（wwMediated）——再力竭时无人再劝。
+   */
+  wwMediate(civ: Civ): boolean {
+    const ww = this.worldWar;
+    if (ww.phase !== 'running' || this.wwMediated.has(civ.id)) return false;
+    const mediator = this.civs
+      .filter((c) => c.alive && c.pop > 0 && c.id !== civ.id && !ww.belligerents.includes(c.id) && c.pop >= 60 && c.pop >= civ.pop * 3)
+      .sort((a, b) => b.pop - a.pop)[0];
+    const oracleMed = !mediator && this.rng() < 0.2;
+    if (!mediator && !oracleMed) return false;
+    this.wwMediated.add(civ.id);
+    const who = mediator ? `中立富国「${mediator.name}」` : '一道天降神谕';
+    const meta = { colorHex: mediator ? mediator.colorHex : '#ffd700', x: civ.capital >= 0 ? this.tileX(civ.capital) : undefined, y: civ.capital >= 0 ? this.tileY(civ.capital) : undefined };
+    if (this.rng() >= (mediator ? 0.5 : 0.35)) {
+      this.addEvent('worldwar', `${who}出面斡旋「${civ.name}」的乞和——调停失败，战神不肯合眼`, meta);
+      return false; // 斡旋失败：照常力竭退出
+    }
+    // —— 斡旋成功：全线白色停战（不割地、无凝聚力代价、留在战争中） ——
+    const others = this.wwAliveBelligerents().filter((c) => c.id !== civ.id);
+    for (const foe of others) {
+      const key = pairKey(civ.id, foe.id);
+      if (this.atWar(civ.id, foe.id)) {
+        this.makePeace(civ.id, foe.id, `${who}斡旋成功：「${civ.name}」与「${foe.name}」白色停战——寸土不失，罢兵休养`, 12, { white: true });
+      }
+      // 未交战的对也补停战表（否则重燃循环立刻开新战线——调停停火必须覆盖全部参战对）
+      if (!this.wwTruce.has(key)) this.wwTruce.set(key, this.tickCount + GameEngine.WW_TRUCE_TICKS);
+    }
+    this.addEvent('peace', `${who}斡旋成功——力竭的「${civ.name}」获得喘息：全线白色停战 15 年，寸土未失`, meta);
+    this.toast(`${who.slice(0, 20)}…斡旋停火`, 'peace');
+    this.statsTick();
+    return true;
+  }
+
+  /**
    * 动态参战：力竭退出世界大战（残存为国，非灭亡）。
    * 判据（满足其一）：人口跌破入伍基线 28% 或（王都沦陷且人口跌破 45%）；
    * 终局狂热（存活 ≤3）不退——不死不休的终局气质保留。
    * 退出动作：除名 + makePeace 全线罢兵 + 清该国的停战表残留（防过期重燃）+ 联盟凝聚力受挫。
+   * 集体投降（#96）：盟主力竭退出 → 全盟跟随（与 wwEnlist 的 bloc 连带卷入互为镜像）——
+   *   每位跟随者先过独立斡旋（wwMediated 各自防抖），斡旋成功者白色停战留守、失败者随盟主退战；
+   *   跟随不设力竭判据（阵营共进退）；凝聚力分档：集体盟主 -8 / 个体 -12（盟主再 -6）/ 忠诚跟随 0。
    */
   wwCapitulate(civ: Civ): boolean {
     const ww = this.worldWar;
@@ -10886,6 +11005,39 @@ export class GameEngine {
     const base = ww.pop0[civ.id] ?? civ.pop;
     const devastated = civ.pop < Math.max(8, base * 0.28) || (civ.capital < 0 && civ.pop < Math.max(8, base * 0.45));
     if (!devastated) return false;
+    // —— 力竭斡旋（#95）：中立富国/天降神谕的最后一线生机——调停成功则白色停战留在战争中，不退 ——
+    if (this.wwMediate(civ)) return true;
+    // —— 集体投降（#96）：盟主带头退战 → 全盟跟随 ——
+    const al = this.allianceOfCiv(civ.id);
+    if (al && al.leader === civ.id) {
+      const followers = al.members.filter((m) => m !== civ.id && ww.belligerents.includes(m) && this.civs[m]?.alive && this.civs[m].pop > 0);
+      this.wwExitCore(civ, 'collectiveLeader');
+      let stayed = 0;
+      for (const m of followers) {
+        const mc = this.civs[m];
+        if (!mc?.alive || mc.pop <= 0 || !ww.belligerents.includes(m)) continue; // 战况瞬变：可能已灭亡或已被别途除名
+        if (this.wwMediate(mc)) { stayed++; continue; } // 跟随者各自的斡旋机会——被拉一把则留守
+        this.wwExitCore(mc, 'follower');
+      }
+      if (followers.length > 0) {
+        const followN = followers.length - stayed;
+        this.addEvent('worldwar', `「${al.name}」集体投降——盟主「${civ.name}」力竭退战后，${followN > 0 ? `${followN} 个成员邦国相随退战` : '无成员随行'}${stayed > 0 ? `，${stayed} 国经斡旋留守战线` : ''}`, { colorHex: al.colorHex });
+        this.toast(`「${al.name}」集体投降`, 'peace');
+      }
+      this.statsTick();
+      return true;
+    }
+    this.wwExitCore(civ, 'individual');
+    return true;
+  }
+
+  /**
+   * 个体退出核心（#96 抽出）：除名 + 入账 + 全线罢兵 + 清停战残留 + 凝聚力档位 + 播报。
+   * 凝聚力档位：collectiveLeader -8（有组织的协同退战，比个体叛逃体面）；follower 0（忠诚跟随不是背叛）；
+   * individual -12（擅自退战伤阵营信誉），若恰为盟主再 -6（带头跑路更伤）。
+   */
+  wwExitCore(civ: Civ, tier: 'individual' | 'collectiveLeader' | 'follower') {
+    const ww = this.worldWar;
     ww.belligerents = ww.belligerents.filter((b) => b !== civ.id);
     (ww.capitulated ??= []).push({ id: civ.id, name: civ.name, colorHex: civ.colorHex, tick: this.tickCount, year: Math.floor(this.yearF) });
     (ww.wwCd ??= {})[civ.id] = this.tickCount + 900; // 22.5 年内不可再被卷入（退战的休养生息期）
@@ -10900,16 +11052,19 @@ export class GameEngine {
       const dash = key.indexOf('-');
       if (+key.slice(0, dash) === civ.id || +key.slice(dash + 1) === civ.id) this.wwTruce.delete(key);
     }
-    // 联盟连带：盟友退战 → 凝聚力受挫（阵营信誉受损）
+    // 联盟凝聚力档位（#96）：集体/跟随/个体三分
     const al = this.allianceOfCiv(civ.id);
     if (al) {
-      al.cohesion = Math.max(0, al.cohesion - 12);
-      if (al.leader === civ.id) al.cohesion = Math.max(0, al.cohesion - 6); // 盟主带头退战更伤阵营
+      if (tier === 'individual') {
+        al.cohesion = Math.max(0, al.cohesion - 12);
+        if (al.leader === civ.id) al.cohesion = Math.max(0, al.cohesion - 6); // 盟主带头退战更伤阵营
+      } else if (tier === 'collectiveLeader') {
+        al.cohesion = Math.max(0, al.cohesion - 8); // 有组织的集体投降——耻辱但有始有终
+      } // follower：忠诚跟随不扣凝聚力
     }
     this.addEvent('worldwar', `「${civ.name}」力竭退出世界大战——残山剩水，苟全于乱世`, { colorHex: civ.colorHex, x: civ.capital >= 0 ? this.tileX(civ.capital) : undefined, y: civ.capital >= 0 ? this.tileY(civ.capital) : undefined });
     this.toast(`「${civ.name}」退出大战`, 'peace');
     this.statsTick();
-    return true;
   }
 
   /** 引燃终极世界大战 */
@@ -10941,6 +11096,7 @@ export class GameEngine {
       endText: '',
     };
     this.wwTruce.clear();
+    this.wwMediated.clear();
     // —— 联盟阵营化：盟友不互相宣战（阵营对峙取代全员互殴）；无联盟才退回全员互战 ——
     let n = 0;
     let blocKept = 0;
@@ -11005,6 +11161,7 @@ export class GameEngine {
       this.addEvent('worldwar', `终极世界大战终局：「${firstAl.name}」的同盟笑到了最后——阵营协作击败了所有孤军`, { colorHex: firstAl.colorHex });
       this.toast(`大战结束——「${firstAl.name}」阵营胜利`, 'good');
       this.wwTruce.clear();
+      this.wwMediated.clear();
       ww.wwCd = {}; // 动态参战防抖表随终战清零（新一轮大战重新开始）
       for (const m of firstAl.members) {
         const mc = this.civs[m];
@@ -11076,11 +11233,51 @@ export class GameEngine {
       }
       if (clashA && clashB) {
         this.wwClashAnnounced = ww.startTick;
-        this.addEvent('worldwar', `阵营对撞——「${clashA.name}」与「${clashB.name}」的军队在世界大战的战场上迎头相撞，大战成了两大军事集团的角力场`, { colorHex: clashA.colorHex });
+        this.addEvent('worldwar', `阵营对撞——「${clashA.name}」与「${clashB.name}」的军队在世界大战的战场上迎头相撞，大战成了两大军事集团的角力场——双方军工全速运转，扩军动员与火力倾泻同步升级`, { colorHex: clashA.colorHex });
       }
     }
     // —— 现代武器部署（工业时代军备的国家倾泻火力；重算名单——含刚卷入者/剔除刚退出者）——
     this.wwWeaponsTick(this.wwAliveBelligerents());
+  }
+
+  /** 阵营对撞的当前两侧（v0.81 warSurge 派生态，零序列化字段）
+   *  前置：大战进行中 + 对撞已播报（wwClashAnnounced === startTick）。
+   *  优先返回「仍在交战」的跨阵营对（与播报判定同构）；战火暂熄时回退
+   *  「仍有存活参战成员的任意两联盟」——加成维持到任一阵营全员退出大战。
+   *  大战结束（phase/startTick 变）或阵营解体（allianceOfCiv 查无）→ 自动返回 null。 */
+  wwClashSides(): [Alliance, Alliance] | null {
+    const ww = this.worldWar;
+    if (ww.phase !== 'running' || this.wwClashAnnounced !== ww.startTick) return null;
+    const alive = this.wwAliveBelligerents();
+    if (alive.length < 2) return null;
+    const byId = new Map<number, Alliance>();
+    for (const c of alive) {
+      const al = this.allianceOfCiv(c.id);
+      if (al) byId.set(al.id, al);
+    }
+    if (byId.size < 2) return null; // 只剩单一阵营（或无阵营）→ 对撞已不存在
+    // 优先取仍在交战的跨阵营对
+    for (let i = 0; i < alive.length; i++) {
+      const alI = this.allianceOfCiv(alive[i].id);
+      if (!alI) continue;
+      for (let j = i + 1; j < alive.length; j++) {
+        if (!this.atWar(alive[i].id, alive[j].id)) continue;
+        const alJ = this.allianceOfCiv(alive[j].id);
+        if (alJ && alJ.id !== alI.id) return [alI, alJ];
+      }
+    }
+    // 回退：两阵营均在场（战火暂熄但角力未散）——取成员序在前者，保证确定性
+    const arr = [...byId.values()];
+    return [arr[0], arr[1]];
+  }
+
+  /** 阵营对撞战争加成（克制档）：交战两大阵营的参战国 —— 武器部署频率 ×1.25（wwWeaponsTick）
+   *  + 军团上限 +1 + 紧急征召名额 +2（tryFormArmy）。非参战国/无阵营者不享受。 */
+  wwClashBoost(civId: number): boolean {
+    const sides = this.wwClashSides();
+    if (!sides) return false;
+    const al = this.allianceOfCiv(civId);
+    return !!al && (al.id === sides[0].id || al.id === sides[1].id) && this.worldWar.belligerents.includes(civId);
   }
 
   /** 大战期间的武器部署：现代（火炮/空袭/导弹/核） + 未来（激光/蜂群/轨道/等离子/反物质）
@@ -11093,8 +11290,9 @@ export class GameEngine {
       this.addEvent('worldwar', `终局狂热——仅存的三强倾尽武库，反物质武器解禁，毁灭不再有禁忌`, { colorHex: '#ff4d4d' });
       this.toast('终局狂热：反物质武器解禁', 'danger');
     }
-    const rate = frenzy ? 2 : 1;
     for (const c of alive) {
+      // —— 阵营对撞加成（v0.81 warSurge）：对撞阵营成员武器频率 ×1.25（与终局狂热 ×2 叠乘）——
+      const rate = (frenzy ? 2 : 1) * (this.wwClashBoost(c.id) ? 1.25 : 1);
       const tm = this.techModsOf(c.id);
       if (tm.arty <= 0 && tm.bomber <= 0 && tm.nukeCap <= 0 && tm.laser <= 0 && tm.drone <= 0 && tm.orbital <= 0 && tm.plasma <= 0 && tm.antiMatter <= 0) continue;
       const foes = alive.filter((o) => o.id !== c.id);
@@ -11207,6 +11405,7 @@ export class GameEngine {
       this.toast('终极世界大战结束——所有参战国同归于尽', 'danger');
     }
     this.wwTruce.clear();
+    this.wwMediated.clear();
     ww.wwCd = {}; // 动态参战防抖表随终战清零（新一轮大战重新开始）
     this.shake = Math.max(this.shake, 8);
     this.statsTick();
@@ -11238,6 +11437,7 @@ export class GameEngine {
     if (this.worldWar.phase !== 'running') return 0;
     const alive = this.wwAliveBelligerents();
     this.wwTruce.clear();
+    this.wwMediated.clear();
     let n = 0;
     for (let i = 0; i < alive.length; i++) {
       for (let j = i + 1; j < alive.length; j++) {
@@ -15198,6 +15398,11 @@ export class GameEngine {
     else if (kind === BUILD_KINDS.BARRACKS) tier = t.includes('legion') ? 2 : t.includes('iron') ? 1 : 0;
     else if (kind === BUILD_KINDS.TOWER) tier = t.includes('steam') ? 2 : t.includes('fortification') ? 1 : 0;
     else if (kind === BUILD_KINDS.MINE) tier = t.includes('steam') ? 2 : t.includes('mining') ? 1 : 0;
+    // —— #102 建筑进化补全：图书馆/神殿/渔场/城堡四类接通科技升迁链 ——
+    else if (kind === BUILD_KINDS.LIBRARY) tier = t.includes('printing') ? 2 : t.includes('writing') ? 1 : 0;
+    else if (kind === BUILD_KINDS.TEMPLE) tier = t.includes('gothic') ? 2 : t.includes('theology') ? 1 : 0;
+    else if (kind === BUILD_KINDS.FISHERY) tier = t.includes('steam') ? 2 : t.includes('oceanfaring') ? 1 : 0;
+    else if (kind === BUILD_KINDS.CASTLE) tier = t.includes('machinery') ? 2 : t.includes('fortification') ? 1 : 0;
     return tier + this.infCount(civ, 'build');
   }
 
@@ -15211,6 +15416,10 @@ export class GameEngine {
       [BUILD_KINDS.BARRACKS]: ['木营', '要塞营', '军团要塞'],
       [BUILD_KINDS.TOWER]: ['箭塔', '城防塔', '棱堡'],
       [BUILD_KINDS.MINE]: ['露天矿', '深井矿', '蒸汽矿井'],
+      [BUILD_KINDS.LIBRARY]: ['书阁', '藏书楼', '印书馆'],
+      [BUILD_KINDS.TEMPLE]: ['神龛殿', '经院神殿', '哥特大圣殿'],
+      [BUILD_KINDS.FISHERY]: ['渔栈', '远洋渔场', '蒸汽罐头厂'],
+      [BUILD_KINDS.CASTLE]: ['城堡', '棱堡城堡', '炮垒要塞'],
     };
     const arr = names[kind];
     if (!arr) return '';
@@ -15326,48 +15535,60 @@ export class GameEngine {
       this.onSound?.('heal');
       return true;
     }
-    // 沿下降方向蜿蜒行走（加权随机选路 → 自然弯曲的河道）
-    // widthOverride：自然河 genesis 传 0（单宽涓流）；缺省用笔刷宽度
-    const width = widthOverride != null ? widthOverride : Math.max(0, Math.floor((this.brush - 1) / 2)); // 笔刷 1-2 → 1 宽；3-4 → 2 宽；5+ → 3 宽
+    // —— #102 河流重制：坡度引导 + 动量蜿蜒 + 流量累积增宽 + 汇流合并 ——
+    // widthOverride：自然河 genesis 传 0（按流量自适应宽度：源头涓流 → 下游大河）；缺省用笔刷宽度（玩家开凿）
+    const fixedWidth = widthOverride != null && widthOverride > 0 ? widthOverride : null;
+    const widthOfFlow = () => (fixedWidth != null ? fixedWidth : flow < 2.2 ? 0 : flow < 5 ? 1 : flow < 10 ? 2 : 3);
+    let flow = 1.2; // 源头流量（沿途纳雨汇流单调递增 → 河道越下游越宽）
     const visited = new Uint8Array(N);
     let cx = sx, cy = sy;
     let carved = 0;
     let reached = false;
-    for (let steps = 0; steps < 400; steps++) {
+    let pdx = 0, pdy = 0; // 上一步走向（动量项 → 长弯而非碎步抖动）
+    for (let steps = 0; steps < 480; steps++) {
       const i = idx(cx, cy);
       if (visited[i]) break; // 防绕圈
       visited[i] = 1;
-      if (dist[i] === 0) { reached = true; break; } // 已抵达大海
-      // 下一格：所有下降方向邻居按「下降越快权重越高」加权随机（蜿蜒感）
-      // （先选路再刻河：dist 场不受刻蚀影响，且能把流向写进河道格）
+      if (this.riverTiles.has(i)) {
+        // 汇入既有河道（支流合流）：把累积流量沿下游传递 → 干流越汇越宽
+        this.mergeRiverFlow(i, flow);
+        reached = true;
+        break;
+      }
+      if (dist[i] === 0) { reached = true; break; } // 已抵达大海/湖
+      // 下一格评分 = 距水下降 ×2.2 + 海拔下降 ×0.10 + 同向动量 +1.1 + 随机扰动
+      // （海拔项让河真正顺山谷走；动量项制造绵长河曲；扰动防止死板直线）
       const curD = dist[i];
-      const cands: number[] = [];
-      const wts: number[] = [];
+      const curH = this.heightMap[i];
+      let best = -1, bestScore = -Infinity, bdx = 0, bdy = 0;
       for (let dy = -1; dy <= 1; dy++) {
         for (let dx = -1; dx <= 1; dx++) {
           if (dx === 0 && dy === 0) continue;
           const xx = cx + dx, yy = cy + dy;
           if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
           const j = idx(xx, yy);
-          if (dist[j] < 0 || dist[j] >= curD) continue;
-          cands.push(j);
-          wts.push(1 / (1 + (curD - dist[j]) * 0.5)); // 快速下降权重高，但慢绕也有机会 → 蜿蜒
+          if (dist[j] < 0 || dist[j] >= curD) continue; // 只往「更近水」的方向走
+          let s = (curD - dist[j]) * 2.2 + (curH - this.heightMap[j]) * 0.10;
+          if (dx === pdx && dy === pdy) s += 1.1; // 动量：维持走向形成长弯
+          s += this.rng() * 0.9; // 扰动：每条河形态各异
+          if (s > bestScore) { bestScore = s; best = j; bdx = dx; bdy = dy; }
         }
       }
-      if (cands.length === 0) {
+      if (best < 0) {
         // 无下降方向的洼地 → 河到此处积水成湖
-        this.carveLake(cx, cy, Math.max(2, width + 1));
+        this.carveLake(cx, cy, Math.max(2, widthOfFlow() + 1));
         break;
       }
-      let total = 0;
-      for (const w of wts) total += w;
-      let r = this.rng() * total;
-      let pick = cands[0];
-      for (let k = 0; k < cands.length; k++) { r -= wts[k]; if (r <= 0) { pick = cands[k]; break; } }
+      const pick = best;
       const nx = pick % W;
       const ny = (pick / W) | 0;
+      pdx = bdx; pdy = bdy;
+      // 沿途纳雨：湿润流域汇流更快（流量→宽度单调增长）
+      const mIn = this.moistMap ? this.moistMap[pick] / 255 : 0.5;
+      flow += 0.025 + mIn * 0.05;
       const dirCode = encodeRiverDir(nx - cx, ny - cy); // 水流方向 = 行进方向
-      // 刻河道（圆形，绕开山脉），并记录流向（驱动水流动画）
+      // 刻河道（圆形，绕开山脉），并记录流向（驱动水流动画）——宽度随流量增长
+      const width = widthOfFlow();
       for (let dy = -width; dy <= width; dy++) {
         for (let dx = -width; dx <= width; dx++) {
           if (dx * dx + dy * dy > width * width + 0.5) continue;
@@ -15407,13 +15628,48 @@ export class GameEngine {
     return false;
   }
 
+  /** #102 汇流增宽：支流入干流后，把累积流量沿下游河段传递并重刻更宽的河床 */
+  mergeRiverFlow(start: number, addFlow: number) {
+    // 汇入点下游按「原宽度 + 汇入流量档」取宽：小支流只略增，大支流把干流刷宽一档
+    const w = addFlow < 3 ? 1 : addFlow < 8 ? 2 : 3;
+    let i = start;
+    let widened = 0;
+    for (let steps = 0; steps < 420; steps++) {
+      const d = this.riverDir[i];
+      if (d <= 0) break; // 流出河口/断档 → 结束
+      const [ddx, ddy] = RIVER_DIRS[d - 1];
+      const x = (i % W) + ddx;
+      const y = ((i / W) | 0) + ddy;
+      if (x < 0 || y < 0 || x >= W || y >= H) break;
+      const j = idx(x, y);
+      // 重刻更宽河床（幂等：已是水则只补流向；绕山）
+      for (let dy2 = -w; dy2 <= w; dy2++) {
+        for (let dx2 = -w; dx2 <= w; dx2++) {
+          if (dx2 * dx2 + dy2 * dy2 > w * w + 0.5) continue;
+          const xx = x + dx2, yy = y + dy2;
+          if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+          const k = idx(xx, yy);
+          if (this.terrain[k] === T.MOUNTAIN) continue;
+          if (this.terrain[k] !== T.WATER) { this.setTerrain(k, T.WATER); widened++; }
+          if (this.riverDir[k] === 0) this.riverDir[k] = d;
+          this.riverTiles.add(k);
+        }
+      }
+      if (this.terrain[j] !== T.WATER || !this.riverTiles.has(j)) break; // 走出河网 → 结束
+      i = j;
+    }
+    if (widened > 0) this.markDirty(start);
+  }
+
   /** 就地挖一个圆湖（内流湖 / 山间火山口湖），外圈绿洲 */
   carveLake(cx: number, cy: number, r: number) {
     for (let dy = -r - 1; dy <= r + 1; dy++) {
       for (let dx = -r - 1; dx <= r + 1; dx++) {
         const xx = cx + dx, yy = cy + dy;
         if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
-        const d = Math.hypot(dx, dy);
+        // #102 岸线犬牙：哈希抖动半径（-0.4~+0.4）→ 湖缘不再是一个正圆
+        const jit = ((((xx * 73856093) ^ (yy * 19349663)) >>> 0) % 3) * 0.4 - 0.4;
+        const d = Math.hypot(dx, dy) - jit;
         if (d <= r) {
           // 山区点选 → 火山口湖：允许淹没山体
           this.setTerrain(idx(xx, yy), T.WATER);
@@ -17375,42 +17631,47 @@ export class GameEngine {
         base = TERRAIN_RGB[t] ?? TERRAIN_RGB[0];
       }
       const v = (this.variant[i] % 13) - 6;
+      // —— #101 去千篇一律：大尺度斑块场（fBm 2 阶）调制软地形色调 —— 草原/森林/沙地
+      // 不再是全图均一亮度，而是有明有暗的「草甸与荒斑」大拼图；同 seed 确定性，重烘逐字节一致
+      let patch = 0.5;
+      if (t === T.GRASS || t === T.FOREST || t === T.SAND || t === T.SWAMP || t === T.SNOW) {
+        patch = fbm(tx / 16, ty / 16, this.seed + 4242, 2);
+      }
+      // 花甸场：独立低频噪声，>0.62 的区域野花成片盛放（其余区域稀散）—— 打破均匀撒花
+      const meadow = t === T.GRASS ? fbm(tx / 22 + 31, ty / 22 + 7, this.seed + 888, 2) : 0;
+      const vTone = Math.round((patch - 0.5) * 9);
       // 季节/灰烬调色（自然引擎：春青/秋金/冬霜 + 火山冬压暗；深时引擎：冰川覆被）
       const tint = nat.tint(t, (i / W) | 0, i);
-      let r = base[0] + v + tint[0];
-      let g = base[1] + v + tint[1];
-      let b = base[2] + v + tint[2];
-      // —— 群系边缘融合：软土地形与相邻异色地形做抖动棋盘混合（消除油漆桶硬边界） ——
-      if (SOFT_TERRAIN[t]) {
-        const x = i % W;
-        const y = (i / W) | 0;
-        let nb = -1;
-        if (x > 0 && this.terrain[i - 1] !== t && SOFT_TERRAIN[this.terrain[i - 1]]) nb = this.terrain[i - 1];
-        else if (x < W - 1 && this.terrain[i + 1] !== t && SOFT_TERRAIN[this.terrain[i + 1]]) nb = this.terrain[i + 1];
-        else if (y > 0 && this.terrain[i - W] !== t && SOFT_TERRAIN[this.terrain[i - W]]) nb = this.terrain[i - W];
-        else if (y < H - 1 && this.terrain[i + W] !== t && SOFT_TERRAIN[this.terrain[i + W]]) nb = this.terrain[i + W];
-        if (nb >= 0 && ((this.variant[i] + x + y) & 1) === 0) {
-          // 硬群系过渡（沙↔草、雪↔草）：中间色 50/50 混出更宽的渐变带；其余软地形维持 32% 轻融
-          const hardPair = (t === T.GRASS && (nb === T.SAND || nb === T.SNOW))
-            || (t === T.SAND && nb === T.GRASS) || (t === T.SNOW && nb === T.GRASS);
-          const a = hardPair ? 0.5 : 0.32;
-          const bc = TERRAIN_RGB[nb];
-          r = r * (1 - a) + bc[0] * a;
-          g = g * (1 - a) + bc[1] * a;
-          b = b * (1 - a) + bc[2] * a;
-        }
+      let r = base[0] + v + vTone + tint[0];
+      let g = base[1] + v + vTone + tint[1];
+      let b = base[2] + v + vTone + tint[2];
+      // —— 群系边缘融合（#100 去方块化重做）：旧版 tile 级棋盘混色整格发糊；
+      // 新版只挑出一个异色软地邻侧，在 8×8 子像素循环里做 3px 有机抖动过渡
+      // （交错像素 = 商业像素游戏的群系缝合线，WorldBox 同款语言）。雪相关
+      // 过渡由下方雪被有机遮罩独立承担，此处跳过，避免双重处理。
+      let nbSoftColor: [number, number, number] | null = null;
+      let nbSoftSide = 0; // 1=L 2=R 3=T 4=B
+      if (SOFT_TERRAIN[t] && t !== T.SNOW) {
+        let nb = -1, side = 0;
+        if (tx > 0 && this.terrain[i - 1] !== t && SOFT_TERRAIN[this.terrain[i - 1]] && this.terrain[i - 1] !== T.SNOW) { nb = this.terrain[i - 1]; side = 1; }
+        else if (tx < W - 1 && this.terrain[i + 1] !== t && SOFT_TERRAIN[this.terrain[i + 1]] && this.terrain[i + 1] !== T.SNOW) { nb = this.terrain[i + 1]; side = 2; }
+        else if (ty > 0 && this.terrain[i - W] !== t && SOFT_TERRAIN[this.terrain[i - W]] && this.terrain[i - W] !== T.SNOW) { nb = this.terrain[i - W]; side = 3; }
+        else if (ty < H - 1 && this.terrain[i + W] !== t && SOFT_TERRAIN[this.terrain[i + W]] && this.terrain[i + W] !== T.SNOW) { nb = this.terrain[i + W]; side = 4; }
+        if (nb >= 0) { nbSoftColor = TERRAIN_RGB[nb]; nbSoftSide = side; }
       }
-      // —— 坡向明暗（hillshade）：西北邻高 → 本格背光压暗；东南邻高 → 本格受光提亮（烘焙零稳态开销） ——
-      if (t === T.HILL || t === T.MOUNTAIN) {
-        const hx = i % W;
-        const hy = (i / W) | 0;
-        const elev = (j: number) => { const tt = this.terrain[j]; return tt === T.MOUNTAIN ? 2 : tt === T.HILL ? 1 : 0; };
-        let slope = 0;
-        if (hx > 0 && hy > 0) slope += elev(i - W - 1); // 西北邻高出 → 遮光
-        if (hx < W - 1 && hy < H - 1) slope -= elev(i + W + 1); // 东南邻高出 → 本格朝光
-        if (slope > 0) { const k = Math.min(0.16, slope * 0.08); r *= 1 - k; g *= 1 - k; b *= 1 - k; }
-        else if (slope < 0) { const k = Math.min(0.12, -slope * 0.06); r += 30 * k; g += 30 * k; b += 26 * k; }
-      }
+      // —— #101 子像素起伏明暗（取代旧 tile 级 hillshade）：海拔场四角点 + 每子像素
+      // 双线性插值 → 坡向受光（光源西北）+ 脊线提亮 —— 大地从「平涂色块」变「有起伏的雕塑」。
+      // 水面不参与（波光由环境层承担）；山/丘强、平地弱。烘焙零稳态开销，同格重绘确定性。
+      // 系数标定：heights 量化到 0-255 后山体带内 tile 间高差仅 ~3-10（全幅 0.46→1.0 海拔只
+      // 占 86 级），需放大一个量级才能出可见光影；±20 钳制兜住山脚↔平原的大跳变（崖壁感）。
+      const isWaterT = t === T.WATER || t === T.DEEP;
+      const reliefK = isWaterT ? 0 : t === T.MOUNTAIN ? 3.2 : t === T.HILL ? 1.8 : t === T.SNOW ? 1.2 : 0.7;
+      const ridgeK = isWaterT ? 0 : t === T.MOUNTAIN ? 0.5 : t === T.HILL ? 0.35 : 0.15;
+      const h00 = this.heightMap[i];
+      const h10 = tx < W - 1 ? this.heightMap[i + 1] : h00;
+      const h01 = ty < H - 1 ? this.heightMap[i + W] : h00;
+      const h11 = tx < W - 1 && ty < H - 1 ? this.heightMap[i + W + 1] : tx < W - 1 ? h10 : ty < H - 1 ? h01 : h00;
+      const hC = (h00 + h10 + h01 + h11) * 0.25;
       // —— 道路：向夥实土路色混合（疆域脉络一眼可读） ——
       if (this.road[i] > 0) {
         r = r * 0.5 + 178 * 0.5;
@@ -17449,6 +17710,38 @@ export class GameEngine {
       const by = ty * 8;
       const r0 = r | 0, g0 = g | 0, b0 = b | 0;
       const hsh = (this.variant[i] * 2654435761 + i * 97) >>> 0;
+      // —— #100 去方块化：雪被/森林的邻接分析（一次算好，子像素循环内查表） ——
+      // 裸地：会从雪被下露出来的地面群系（雪同类 = 雪/冰/山体雪冠，视为连续雪原）
+      const bareLand = (tt: number) => tt === T.GRASS || tt === T.FOREST || tt === T.SAND || tt === T.HILL || tt === T.SWAMP || tt === T.BURNT;
+      const tL = tx > 0 ? this.terrain[i - 1] : -1;
+      const tR = tx < W - 1 ? this.terrain[i + 1] : -1;
+      const tT = ty > 0 ? this.terrain[i - W] : -1;
+      const tB = ty < H - 1 ? this.terrain[i + W] : -1;
+      const tTL = tx > 0 && ty > 0 ? this.terrain[i - W - 1] : -1;
+      const tTR = tx < W - 1 && ty > 0 ? this.terrain[i - W + 1] : -1;
+      const tBL = tx > 0 && ty < H - 1 ? this.terrain[i + W - 1] : -1;
+      const tBR = tx < W - 1 && ty < H - 1 ? this.terrain[i + W + 1] : -1;
+      const snowHere = t === T.SNOW;
+      // 雪被边缘：本格是雪、某侧是裸地 → 该侧雪被参差收边（露出邻侧地色）
+      const snowEdge = snowHere && (bareLand(tL) || bareLand(tR) || bareLand(tT) || bareLand(tB)
+        || bareLand(tTL) || bareLand(tTR) || bareLand(tBL) || bareLand(tBR));
+      // 雪缘楔入：本格是裸地/森林、某正侧是雪 → 雪被向本格不规则伸入 2-3px
+      const bleedL = !snowHere && bareLand(t) && tL === T.SNOW;
+      const bleedR = !snowHere && bareLand(t) && tR === T.SNOW;
+      const bleedT = !snowHere && bareLand(t) && tT === T.SNOW;
+      const bleedB = !snowHere && bareLand(t) && tB === T.SNOW;
+      const snowBleed = bleedL || bleedR || bleedT || bleedB;
+      // #101 雪-岩过渡：雪格贴山岩 → 岩色尖突穿透雪被（悬崖根部的碎石浮出雪面）
+      const rockL = snowHere && tL === T.MOUNTAIN;
+      const rockR = snowHere && tR === T.MOUNTAIN;
+      const rockT = snowHere && tT === T.MOUNTAIN;
+      const rockB = snowHere && tB === T.MOUNTAIN;
+      const snowRock = rockL || rockR || rockT || rockB;
+      // 森林去方块：森林地面 = 草底 + 2×2 块状树冠荫（有机斑块，拒整格深绿方块）
+      const forestFloor = t === T.FOREST;
+      const fgR = TERRAIN_RGB[T.GRASS][0] + v + tint[0], fgG = TERRAIN_RGB[T.GRASS][1] + v + tint[1], fgB = TERRAIN_RGB[T.GRASS][2] + v + tint[2];
+      // 雪被色（雪舌楔入裸地时使用：邻格的雪被颜色，非本格底色）
+      const snR = TERRAIN_RGB[T.SNOW][0] + v + tint[0] | 0, snG = TERRAIN_RGB[T.SNOW][1] + v + tint[1] | 0, snB = TERRAIN_RGB[T.SNOW][2] + v + tint[2] | 0;
       // 8×8 平涂底色：大片平涂保留「干净」基调；草地/森林/沙地叠加确定性哈希 2 值细噪点
       // （~15% 密度、±2 亮度，按子像素位置哈希 → 同格重绘结果一致）—— 低幅大地肌理
       const fineNoise = t === T.GRASS || t === T.FOREST || t === T.SAND;
@@ -17456,9 +17749,87 @@ export class GameEngine {
         let off = ((by + sy) * WBW + bx) * 4;
         for (let sx = 0; sx < 8; sx++, off += 4) {
           let pr = r0, pg = g0, pb = b0;
+          // (a) 森林地被：草底 + 树冠荫斑块（2×2 子像素块，密度 58% → 远看仍是森林、近看是草与荫）
+          if (forestFloor) {
+            const pn = ((hsh ^ Math.imul(((sy >> 1) << 3) | (sx >> 1), 2246822519)) >>> 10) % 100;
+            if (pn < 58) { pr = r0; pg = g0; pb = b0; } else { pr = fgR | 0; pg = fgG | 0; pb = fgB | 0; }
+          }
           if (fineNoise) {
             const nz = ((hsh ^ Math.imul((sy << 3) | sx, 2246822519)) >>> 10) % 20;
             if (nz < 3) { const d = (nz & 1) === 0 ? 2 : -2; pr += d; pg += d; pb += d; }
+          }
+          // (b) 雪被有机遮罩：深度场（到裸地侧的子像素距离，含斜角圆角）+ 哈希扰动 → 参差雪缘
+          if (snowEdge) {
+            let depth = 99;
+            let gr = 104, gg = 152, gb = 60; // 兜底草色
+            if (bareLand(tL)) { const d = sx + 1; if (d < depth) { depth = d; const c = TERRAIN_RGB[tL]; gr = c[0]; gg = c[1]; gb = c[2]; } }
+            if (bareLand(tR)) { const d = 8 - sx; if (d < depth) { depth = d; const c = TERRAIN_RGB[tR]; gr = c[0]; gg = c[1]; gb = c[2]; } }
+            if (bareLand(tT)) { const d = sy + 1; if (d < depth) { depth = d; const c = TERRAIN_RGB[tT]; gr = c[0]; gg = c[1]; gb = c[2]; } }
+            if (bareLand(tB)) { const d = 8 - sy; if (d < depth) { depth = d; const c = TERRAIN_RGB[tB]; gr = c[0]; gg = c[1]; gb = c[2]; } }
+            // 斜角裸地：对角距离加权 → 角部自然圆润（雪被不吃直角）
+            if (bareLand(tTL)) { const d = (sx + sy + 2) * 0.75; if (d < depth) { depth = d; const c = TERRAIN_RGB[tTL]; gr = c[0]; gg = c[1]; gb = c[2]; } }
+            if (bareLand(tTR)) { const d = ((7 - sx) + sy + 2) * 0.75; if (d < depth) { depth = d; const c = TERRAIN_RGB[tTR]; gr = c[0]; gg = c[1]; gb = c[2]; } }
+            if (bareLand(tBL)) { const d = (sx + (7 - sy) + 2) * 0.75; if (d < depth) { depth = d; const c = TERRAIN_RGB[tBL]; gr = c[0]; gg = c[1]; gb = c[2]; } }
+            if (bareLand(tBR)) { const d = ((7 - sx) + (7 - sy) + 2) * 0.75; if (d < depth) { depth = d; const c = TERRAIN_RGB[tBR]; gr = c[0]; gg = c[1]; gb = c[2]; } }
+            const nz2 = ((hsh ^ Math.imul((sy << 3) | sx, 374761393)) >>> 10) % 100 / 100;
+            const cov = depth + nz2 * 4.4 - 2.2; // 覆盖度：≤0 全露地 / 0~2 参差过渡 / >2 满雪
+            const grv = gr + v, ggv = gg + v, gbv = gb + v;
+            if (cov < 0.6) { pr = grv | 0; pg = ggv | 0; pb = gbv | 0; }
+            else if (cov < 2.2) { pr = (pr + grv) >> 1; pg = (pg + ggv) >> 1; pb = (pb + gbv) >> 1; }
+          }
+          // (c) 雪缘楔入：邻格雪被向本格裸地伸出 2-3px 参差雪舌
+          if (snowBleed) {
+            let depth = 99;
+            if (bleedL) depth = Math.min(depth, sx);
+            if (bleedR) depth = Math.min(depth, 7 - sx);
+            if (bleedT) depth = Math.min(depth, sy);
+            if (bleedB) depth = Math.min(depth, 7 - sy);
+            const nz3 = ((hsh ^ Math.imul((sy << 3) | sx, 668265263)) >>> 10) % 100 / 100;
+            const cov = 2.6 - depth + nz3 * 2.4 - 1.2; // ≥1.6 满雪舌 / 0.4~1.6 半透雪
+            if (cov >= 1.6) { pr = snR; pg = snG; pb = snB; }
+            else if (cov > 0.4) { pr = (pr + snR) >> 1; pg = (pg + snG) >> 1; pb = (pb + snB) >> 1; }
+          }
+          // (d) 软地形有机过渡：邻侧异色软地 → 近边 3px 依深度概率交错混入邻色
+          if (nbSoftColor) {
+            const d = nbSoftSide === 1 ? sx : nbSoftSide === 2 ? 7 - sx : nbSoftSide === 3 ? sy : 7 - sy;
+            if (d < 3) {
+              const nz4 = ((hsh ^ Math.imul((sy << 3) | sx, 2654435761)) >>> 10) % 100 / 100;
+              if (nz4 < (3 - d) / 3 * 0.85) {
+                pr = (pr + nbSoftColor[0] + v) >> 1;
+                pg = (pg + nbSoftColor[1] + v) >> 1;
+                pb = (pb + nbSoftColor[2] + v) >> 1;
+              }
+            }
+          }
+          // (e) #101 子像素起伏明暗：双线性海拔 → ①方向光（主光西北 + 次光东北弱补，
+          //     斜向坡面不抵消）②脊线高度项（格内高处微亮）。两项分离各自软钳制——
+          //     线性坡面上方向光是格内常量，若合并硬钳制会把格内变化一起抹平（调试踩坑）。
+          if (reliefK > 0) {
+            const u = sx * 0.125, w2 = sy * 0.125;
+            const gxL = (h10 - h00) * (1 - w2) + (h11 - h01) * w2;
+            const gyL = (h01 - h00) * (1 - u) + (h11 - h10) * u;
+            const hb = h00 * (1 - u) * (1 - w2) + h10 * u * (1 - w2) + h01 * (1 - u) * w2 + h11 * u * w2;
+            let dl = (gxL + gyL) * reliefK + (gxL - gyL) * reliefK * 0.35;
+            if (dl > 12) dl = 12 + (dl - 12) * 0.25; else if (dl < -12) dl = -12 + (dl + 12) * 0.25; // 软钳制保梯度
+            if (dl > 18) dl = 18; else if (dl < -18) dl = -18;
+            let rg = (hb - hC) * ridgeK;
+            if (rg > 6) rg = 6; else if (rg < -6) rg = -6;
+            pr += dl + rg; pg += dl + rg; pb += (dl + rg) * 0.95;
+          }
+          // (f) #101 雪-岩过渡：雪被贴岩一侧 3px 内，岩色尖突穿透 + 雪面反光 —— 悬崖根部的碎石感
+          if (snowRock) {
+            let dRk = 99;
+            if (rockL) dRk = Math.min(dRk, sx);
+            if (rockR) dRk = Math.min(dRk, 7 - sx);
+            if (rockT) dRk = Math.min(dRk, sy);
+            if (rockB) dRk = Math.min(dRk, 7 - sy);
+            if (dRk < 3) {
+              const nz6 = ((hsh ^ Math.imul((sy << 3) | sx, 1103515245)) >>> 10) % 100 / 100;
+              if (nz6 < (3 - dRk) / 3 * 0.45) {
+                const cr = TERRAIN_RGB[T.MOUNTAIN];
+                pr = ((cr[0] + v) * 0.92) | 0; pg = ((cr[1] + v) * 0.92) | 0; pb = ((cr[2] + v) * 0.92) | 0;
+              } else if (nz6 > 0.93 && dRk >= 1) { pr += 16; pg += 16; pb += 18; }
+            }
           }
           data[off] = pr;
           data[off + 1] = pg;
@@ -17479,17 +17850,24 @@ export class GameEngine {
         }
       };
       if (t === T.GRASS || t === T.FOREST) {
-        // 草簇：竖 1×2 草茎（深/亮二态）+ 偶发野花 —— 稀疏聚簇，大片平涂留白
-        const n = 1 + (hsh & 1);
+        // #101 去千篇一律：草簇密度随大尺度斑块场（茂密丛/裸露地）+ 三种草形（竖茎/斜丛/高草）
+        const lush = patch > 0.56, bare = patch < 0.34;
+        const n = bare ? 0 : 1 + (hsh & 1) + (lush ? (hsh >>> 7) & 1 : 0);
         for (let k = 0; k < n; k++) {
           const sx = (hsh >>> (k * 3 + 2)) & 7;
           const sy = (hsh >>> (k * 3 + 5)) & 6;
           const lit = ((hsh >>> (k * 5)) & 1) === 1;
           const dr2 = lit ? 14 : -16;
-          dot(sx, sy, dr2, (dr2 * 1.4) | 0, (dr2 * 0.4) | 0, 1, 2);
+          const shape = (hsh >>> (k * 2 + 13)) % 3;
+          if (shape === 0) dot(sx, sy, dr2, (dr2 * 1.4) | 0, (dr2 * 0.4) | 0, 1, 2); // 竖茎
+          else if (shape === 1) { // 斜丛：主茎 + 斜出短叶
+            dot(sx, sy, dr2, (dr2 * 1.4) | 0, (dr2 * 0.4) | 0, 1, 1);
+            dot(Math.min(7, sx + 1), Math.max(0, sy - 1), dr2 >> 1, (dr2 * 1.1) | 0, (dr2 * 0.3) | 0, 1, 1);
+          } else dot(sx, Math.min(5, sy), (dr2 * 0.7) | 0, (dr2 * 1.6) | 0, (dr2 * 0.3) | 0, 1, 3); // 高草
         }
-        // 野花（~2.7% 草地）：双色小花（红/黄/白轮换）
-        if (hsh % 37 === 0) {
+        // #101 花甸：花不是全图均匀撒，而是低频噪声场的成片盛放（花甸 1/9 vs 野地 1/80）
+        const flowerP = meadow > 0.62 ? 9 : 80;
+        if (hsh % flowerP === 0) {
           const fx = (hsh >>> 4) & 7;
           const fy = (hsh >>> 9) & 7;
           const kind = (hsh >>> 3) & 3;
@@ -17550,6 +17928,14 @@ export class GameEngine {
         if ((hsh & 1) === 0) dot((hsh >>> 3) & 7, (hsh >>> 6) & 7, 20, 20, 24);
         if ((hsh & 3) === 0) dot((hsh >>> 9) & 7, (hsh >>> 12) & 7, 14, 15, 20);
         if ((hsh & 7) === 0) dot((hsh >>> 15) & 6, (hsh >>> 18) & 7, -9, -8, -4, 2, 1);
+        // #101 雪垄：横向暗-亮雪纹（风吹积雪的起伏感）；行位由平滑噪声驱动 →
+        // 邻格行位相近，雪垄连成波浪带而非每格孤立的随机短线；风场门控成片出现
+        if (fbm(tx / 19 + 3, ty / 19 + 11, this.seed + 606, 2) > 0.56) {
+          const dy = Math.min(7, (fbm(tx / 6, ty / 6, this.seed + 77, 2) * 9) | 0);
+          const dx = (hsh >>> 9) & 5;
+          dot(dx, dy, -10, -9, -5, 3, 1);
+          dot(dx, Math.min(7, dy + 1), 13, 13, 11, 3, 1);
+        }
       } else if (t === T.ICE) {
         // 冰面裂纹与闪晶
         if ((hsh & 3) === 0) {
@@ -17645,7 +18031,7 @@ export class GameEngine {
       if (x > pmaxX) pmaxX = x;
       if (y < pminY) pminY = y;
       if (y > pmaxY) pmaxY = y;
-      propsCtx.clearRect(x * 4 - 2, y * 4 - 3, 9, 10);
+      propsCtx.clearRect(x * 4 - 2, y * 4 - 5, 9, 11); // #102 树 12×14 艺术 px（冠顶 y−10 → 盒顶 −5 用户）
       const tt = this.terrain[i];
       if (tt === T.FOREST) {
         // import lazily to avoid cycle at module load
@@ -18695,7 +19081,7 @@ export class GameEngine {
         storms: this.nature.storms.map((st) => [st.id, Math.round(st.x * 10) / 10, Math.round(st.y * 10) / 10, Math.round(st.strength * 100) / 100, st.ttl, st.seed, st.kind === 'blizzard' ? 1 : 0, st.name.length, st.landed ? 1 : 0] as [number, number, number, number, number, number, number, number, number]),
         ash: Math.round(this.nature.ash * 1000) / 1000,
         seasonOffset: this.nature.seasonOffset,
-        counters: [this.nature.counters.quakes, this.nature.counters.quakesBig, this.nature.counters.eruptions, this.nature.counters.uplifts, this.nature.counters.erosions, this.nature.counters.cyclones, this.nature.counters.tsunamis, this.nature.counters.floods, this.nature.counters.blizzards, this.nature.counters.droughts],
+        counters: [this.nature.counters.quakes, this.nature.counters.quakesBig, this.nature.counters.eruptions, this.nature.counters.uplifts, this.nature.counters.erosions, this.nature.counters.cyclones, this.nature.counters.tsunamis, this.nature.counters.floods, this.nature.counters.blizzards, this.nature.counters.droughts, this.nature.counters.sprouts, this.nature.counters.regrows, this.nature.counters.desertified],
         stormSeq: this.nature.stormSeq,
         // v2：板块真实漂移接力（质心/构造期）+ 热点地幔柱 + 灰烬平流场
         pcx: this.nature.plateCx.map((v) => Math.round(v * 10) / 10),
@@ -19135,6 +19521,7 @@ export class GameEngine {
         this.nature.counters = {
           quakes: cts[0] | 0, quakesBig: cts[1] | 0, eruptions: cts[2] | 0, uplifts: cts[3] | 0, erosions: cts[4] | 0,
           cyclones: cts[5] | 0, tsunamis: cts[6] | 0, floods: cts[7] | 0, blizzards: cts[8] | 0, droughts: cts[9] | 0,
+          sprouts: (cts[10] ?? 0) | 0, regrows: (cts[11] ?? 0) | 0, desertified: (cts[12] ?? 0) | 0, // #101：旧档缺位 → 0（可选兼容）
         };
       }
       this.nature.stormSeq = Math.max(1, (natSave.stormSeq ?? 1) | 0, ...Array.isArray(natSave.storms) ? natSave.storms.map((s) => (s[0] | 0) + 1) : [1]);
@@ -19198,6 +19585,7 @@ export class GameEngine {
       this.worldWar = GameEngine.IDLE_WORLD_WAR();
     }
     this.wwTruce.clear();
+    this.wwMediated.clear();
     const truceSave = (data as SaveDataV2).wwTruce;
     if (Array.isArray(truceSave)) {
       for (const [k, v] of truceSave) {
@@ -19358,6 +19746,7 @@ export class GameEngine {
     const climate = generateWorld(this.seed);
     this.tempMap = climate.temp;
     this.moistMap = climate.moist;
+    this.heightMap = climate.heights; // 同 temp/moist 语义：模板偏置不入档 → 读档后按经典参数重算（起伏明暗随之微移，纯视觉无副作用）
     // 深度打磨：读档后重算水深场（地形已恢复，海岸纵深即时重建）
     this.rebuildWaterTiers();
     // 深时引擎读档重导出（零存档成本：全部场由已恢复地形 + seed 重建，不触碰任何已恢复状态）
